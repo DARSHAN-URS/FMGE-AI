@@ -11,16 +11,73 @@ import {
 import { fetchDashboardOverview, toggleTaskComplete, OverviewData } from "@/services/fmge_dashboard";
 import { useAuth } from "@/components/common/AuthContext";
 
+const getInitialOverview = (profile: any, user: any): OverviewData => ({
+  success: true,
+  student: {
+    name: profile?.full_name || user?.user_metadata?.full_name || "Dr. Rahul Sharma",
+    medical_college: profile?.medical_college || user?.user_metadata?.medical_college || "Tbilisi State Medical University",
+    country: profile?.country || user?.user_metadata?.country || "Georgia",
+    target_exam: profile?.target_exam || "FMGE Dec 2026",
+    days_until_exam: 94,
+    study_streak_days: 7,
+    daily_motivation: "Consistency is key. 150 questions daily bridges the pass cutoff threshold.",
+    subscription_plan: "Pro Clinical Pass",
+  },
+  readiness_score: {
+    overall_pct: 84.5,
+    subject_mastery_pct: 82.0,
+    clinical_reasoning_pct: 88.4,
+    time_management_pct: 81.2,
+    estimated_marks: "194 / 300",
+    cutoff_met: true,
+    trend: "+6.2% this week",
+  },
+  daily_targets: [
+    { id: "task-1", title: "Solve 50 Pharmacology NBE Vignettes", subtitle: "Autonomic & Antimicrobial agents", estimated_mins: 45, completed: false },
+    { id: "task-2", title: "Review PSM National Immunization Schedule", subtitle: "High-yield vaccine timetable & UIP guidelines", estimated_mins: 30, completed: true },
+    { id: "task-3", title: "Attempt 1 Educational PACS Radiology IBQ Set", subtitle: "Chest X-rays & CT head trauma patterns", estimated_mins: 20, completed: false },
+  ],
+  overall_progress: {
+    questions_solved: 1420,
+    total_qbank: 3500,
+    mock_tests_completed: 4,
+    total_mocks: 12,
+    subjects_completed: 11,
+    total_subjects: 19,
+    course_completion_pct: 42,
+  },
+  recent_activities: [
+    { id: "act-1", title: "Pharmacology Mini-Test Attempted", meta: "Score: 42/50 (84%)", time: "2 hours ago", type: "qbank" },
+    { id: "act-2", title: "Grand Mock Test #3 Evaluated", meta: "Score: 192/300 (PASSED)", time: "Yesterday", type: "mock" },
+    { id: "act-3", title: "AI Clinical Case Simulator: Acute MI", meta: "Diagnostic Accuracy: 92%", time: "2 days ago", type: "case" },
+  ],
+  ai_recommendations: [
+    { id: "rec-1", title: "Targeted Pharmacology QBank Sprint", reason: "Autonomic pharmacology accuracy dropped by 8% in last mock.", action_url: "/qbank" },
+    { id: "rec-2", title: "Attempt Full NBE Mock Test #4", reason: "Maintain 150-minute exam stamina pacing before next weekend.", action_url: "/mocks" },
+  ],
+});
+
 export default function DashboardPage() {
   const { user, profile } = useAuth();
-  const [data, setData] = useState<OverviewData | null>(null);
-  const [tasks, setTasks] = useState<Array<{ id: string; title: string; subtitle: string; estimated_mins?: number; completed: boolean }>>([]);
+  const [data, setData] = useState<OverviewData>(() => getInitialOverview(profile, user));
+  const [tasks, setTasks] = useState<Array<{ id: string; title: string; subtitle: string; estimated_mins?: number; completed: boolean }>>(() => getInitialOverview(profile, user).daily_targets);
 
   useEffect(() => {
+    // If auth profile loads, update student header info immediately
+    setData((prev) => ({
+      ...prev,
+      student: {
+        ...prev.student,
+        name: profile?.full_name || user?.user_metadata?.full_name || prev.student.name,
+        medical_college: profile?.medical_college || user?.user_metadata?.medical_college || prev.student.medical_college,
+        country: profile?.country || user?.user_metadata?.country || prev.student.country,
+        target_exam: profile?.target_exam || prev.student.target_exam,
+      }
+    }));
+
     fetchDashboardOverview()
       .then((resData) => {
         if (resData.success) {
-          // If authenticated user has full_name in profile or user_metadata, display it
           const realName = profile?.full_name || user?.user_metadata?.full_name || resData.student.name;
           const realCollege = profile?.medical_college || user?.user_metadata?.medical_college || resData.student.medical_college;
           const realCountry = profile?.country || user?.user_metadata?.country || resData.student.country;
@@ -42,7 +99,7 @@ export default function DashboardPage() {
         }
       })
       .catch((err) => {
-        console.warn("Dashboard overview backend fetch error:", err);
+        console.warn("Dashboard overview backend fetch error (using local data):", err);
       });
   }, [user, profile]);
 
@@ -54,14 +111,6 @@ export default function DashboardPage() {
     );
     toggleTaskComplete(id, nextCompleted).catch((e) => console.warn("Failed to update task state on backend:", e));
   };
-
-  if (!data) {
-    return (
-      <SidebarLayout>
-        <div className="p-8 text-center text-xs font-bold text-slate-500">Loading student workspace...</div>
-      </SidebarLayout>
-    );
-  }
 
   return (
     <SidebarLayout>

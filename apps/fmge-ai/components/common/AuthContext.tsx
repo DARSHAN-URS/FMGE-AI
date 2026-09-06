@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, usePathname } from "next/navigation";
 import { User, Session } from "@supabase/supabase-js";
 import { supabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 import { authenticatedFetch } from "@/lib/api";
@@ -45,6 +45,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const router = useRouter();
+  const pathname = usePathname();
+
+  // Route guarding: redirect unauthenticated users from workspace pages, and authenticated users from login/register
+  useEffect(() => {
+    if (loading) return;
+
+    const PROTECTED_ROUTES = [
+      "/dashboard",
+      "/planner",
+      "/analytics",
+      "/clinical-cases",
+      "/images",
+      "/bookmarks",
+      "/notes",
+      "/achievements",
+      "/profile",
+      "/revision",
+    ];
+
+    const isProtected = PROTECTED_ROUTES.some(
+      (p) => pathname === p || pathname.startsWith(p + "/")
+    );
+
+    if (!user && isProtected) {
+      router.replace("/login");
+    }
+
+    if (user && (pathname === "/login" || pathname === "/register")) {
+      router.replace("/dashboard");
+    }
+  }, [user, loading, pathname, router]);
 
   const syncBackendProfile = async () => {
     try {

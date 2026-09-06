@@ -62,34 +62,34 @@ export default function HomePage() {
             </div>
 
             <div className="lg:col-span-6">
-              <form className="glass-panel p-8 rounded-2xl border border-slate-800 space-y-4 text-slate-900 dark:text-white">
-                <h3 className="font-bold text-xl text-slate-900 dark:text-white mb-2">Request Free Academic Consultation</h3>
+              <form className="p-7 sm:p-8 rounded-3xl bg-slate-950/95 border border-slate-800 shadow-2xl backdrop-blur-xl space-y-4 text-white">
+                <h3 className="font-extrabold text-xl text-white mb-2">Request Free Academic Consultation</h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Full Name</label>
                     <input
                       type="text"
                       placeholder="Dr. Rahul Verma"
                       required
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-teal-500"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-750 bg-slate-900 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400 transition-colors"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Email Address</label>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Email Address</label>
                     <input
                       type="email"
                       placeholder="rahul@example.com"
                       required
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-teal-500"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-750 bg-slate-900 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400 transition-colors"
                     />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Country of Medical Study</label>
-                    <select className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-teal-500">
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Country of Medical Study</label>
+                    <select className="w-full px-3.5 py-2.5 rounded-xl border border-slate-750 bg-slate-900 text-xs text-slate-100 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400 transition-colors">
                       <option value="Russia">Russia</option>
                       <option value="Georgia">Georgia</option>
                       <option value="Philippines">Philippines</option>
@@ -101,8 +101,8 @@ export default function HomePage() {
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Target Exam Session</label>
-                    <select className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-teal-500">
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">Target Exam Session</label>
+                    <select className="w-full px-3.5 py-2.5 rounded-xl border border-slate-750 bg-slate-900 text-xs text-slate-100 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400 transition-colors">
                       <option value="Dec 2026">December 2026 FMGE</option>
                       <option value="June 2027">June 2027 FMGE</option>
                       <option value="NExT 2027">NExT 2027</option>
@@ -111,11 +111,11 @@ export default function HomePage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Message / Question</label>
+                  <label className="block text-xs font-bold text-slate-300 mb-1.5">Message / Question</label>
                   <textarea
                     rows={3}
                     placeholder="Tell us your current score or weak subjects..."
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-teal-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-750 bg-slate-900 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-400 focus:ring-1 focus:ring-teal-400 transition-colors"
                   />
                 </div>
 

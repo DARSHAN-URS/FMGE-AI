@@ -24,7 +24,8 @@ class Settings(BaseSettings):
         "https://fmge.auraroutes.com,"
         "https://api.auraroutes.com,"
         "https://nursepass.com,"
-        "https://www.nursepass.com"
+        "https://www.nursepass.com,"
+        "https://*.netlify.app"
     )
 
 

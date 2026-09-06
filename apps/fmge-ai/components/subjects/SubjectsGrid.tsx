@@ -57,18 +57,18 @@ export function SubjectsGrid() {
     : subjects.filter((s) => s.category === activeCategory);
 
   return (
-    <section className="py-20 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
+    <section className="py-20 bg-slate-950 text-white border-t border-slate-800">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}
         <div className="text-center max-w-3xl mx-auto space-y-4">
-          <span className="text-xs font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400 bg-teal-50 dark:bg-teal-950 px-3 py-1 rounded-full border border-teal-200 dark:border-teal-800">
+          <span className="text-xs font-extrabold uppercase tracking-wider text-teal-400 bg-teal-950/90 px-3.5 py-1.5 rounded-full border border-teal-800">
             NBE Syllabus Alignment
           </span>
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">
+          <h2 className="text-3xl sm:text-4xl font-extrabold text-white">
             Comprehensive Coverage Across All <span className="gradient-text">19 FMGE Subjects</span>
           </h2>
-          <p className="text-slate-600 dark:text-slate-300 text-base">
+          <p className="text-slate-300 text-base">
             Every subject includes high-yield revision topics, image-based questions, and previous years' NBE exam questions.
           </p>
 
@@ -80,8 +80,8 @@ export function SubjectsGrid() {
                 onClick={() => setActiveCategory(cat)}
                 className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
                   activeCategory === cat
-                    ? "bg-teal-600 text-white shadow-md shadow-teal-600/20"
-                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                    ? "bg-teal-600 text-white shadow-md shadow-teal-600/30"
+                    : "bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800"
                 }`}
               >
                 {cat}
@@ -96,38 +96,38 @@ export function SubjectsGrid() {
             <Link
               key={sub.id}
               href={`/syllabus#${sub.id}`}
-              className="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 hover:border-teal-500/50 shadow-sm hover:shadow-xl transition-all group flex flex-col justify-between"
+              className="p-6 rounded-3xl border border-slate-800 bg-slate-900/90 hover:bg-slate-850 hover:border-teal-500/50 shadow-xl transition-all group flex flex-col justify-between text-white"
             >
               <div>
-                <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 dark:border-slate-700/80">
+                <div className="flex items-center justify-between pb-3 border-b border-slate-800">
                   <div className="flex items-center gap-3">
-                    <div className="p-2.5 rounded-xl bg-teal-50 dark:bg-teal-950 border border-teal-100 dark:border-teal-900 group-hover:scale-110 transition-transform">
-                      {iconMap[sub.icon] || <Stethoscope className="w-5 h-5 text-teal-600" />}
+                    <div className="p-2.5 rounded-2xl bg-teal-950/80 border border-teal-800 text-teal-400 group-hover:scale-110 transition-transform">
+                      {iconMap[sub.icon] || <Stethoscope className="w-5 h-5 text-teal-400" />}
                     </div>
                     <div>
-                      <h3 className="font-bold text-base text-slate-900 dark:text-white group-hover:text-teal-600 transition-colors">
+                      <h3 className="font-extrabold text-base text-white group-hover:text-teal-400 transition-colors">
                         {sub.name}
                       </h3>
-                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      <span className="text-[11px] font-semibold text-slate-400">
                         {sub.category}
                       </span>
                     </div>
                   </div>
-                  <span className="text-xs font-extrabold text-teal-700 dark:text-teal-300 bg-teal-100 dark:bg-teal-950 px-2.5 py-1 rounded-full border border-teal-200 dark:border-teal-800">
+                  <span className="text-xs font-black text-teal-300 bg-teal-950/90 px-3 py-1 rounded-full border border-teal-800">
                     ~{sub.weightage_qs} Qs
                   </span>
                 </div>
 
                 {/* High Yield Topics */}
                 <div className="mt-4">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">
                     High Yield Focus:
                   </span>
                   <div className="flex flex-wrap gap-1.5 mt-2">
                     {sub.high_yield_topics.map((t, idx) => (
                       <span
                         key={idx}
-                        className="text-[11px] font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700"
+                        className="text-[11px] font-medium bg-slate-950 text-slate-200 px-2.5 py-1 rounded-lg border border-slate-800"
                       >
                         {t}
                       </span>
@@ -136,14 +136,13 @@ export function SubjectsGrid() {
                 </div>
               </div>
 
-              <div className="mt-6 pt-3 border-t border-slate-200/60 dark:border-slate-800 flex items-center justify-between text-xs font-bold text-teal-600 dark:text-teal-400 group-hover:translate-x-1 transition-transform">
+              <div className="mt-6 pt-3.5 border-t border-slate-800 flex items-center justify-between text-xs font-bold text-teal-400 group-hover:translate-x-1 transition-transform">
                 <span>Practice {sub.name} MCQs</span>
                 <ChevronRight className="w-4 h-4" />
               </div>
             </Link>
           ))}
         </div>
-
       </div>
     </section>
   );
