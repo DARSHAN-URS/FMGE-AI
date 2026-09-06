@@ -21,7 +21,7 @@ export default function LoginPage() {
 
     try {
       if (!isSupabaseConfigured()) {
-        setError("Supabase Auth is not configured. Please provide your real NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in .env.local or Netlify environment variables.");
+        setError("Supabase Auth is not configured. Please provide your real NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in your environment variables.");
         setLoading(false);
         return;
       }

@@ -46,7 +46,7 @@ export function SuccessStoriesSection() {
             score_after: 198,
             fmge_attempt: "Cleared June FMGE (198/300)",
             quote: "The Image-Based Questions (IBQs) and pathology histology flashcards on FMGE AI were spot-on. I scored 198 on my first attempt after studying in Georgia!",
-            avatar: "https://images.unsplash.com/photo-1594824813566-7885347b0682?w=150&auto=format&fit=crop&q=80"
+            avatar: "https://images.unsplash.com/photo-1559839734-2b71ea197ec2?w=150&auto=format&fit=crop&q=80"
           },
           {
             id: "3",
@@ -82,41 +82,44 @@ export function SuccessStoriesSection() {
           {testimonials.map((item) => (
             <div
               key={item.id}
-              className="glass-panel p-6 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between hover:scale-[1.02] transition-transform"
+              className="p-6 sm:p-7 rounded-3xl bg-slate-900/95 border border-slate-800 shadow-2xl flex flex-col justify-between hover:scale-[1.02] transition-transform text-white"
             >
               <div>
-                <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center justify-between pb-4 border-b border-slate-800">
                   <div className="flex items-center gap-3">
                     <img
                       src={item.avatar}
                       alt={item.name}
-                      className="w-12 h-12 rounded-full object-cover ring-2 ring-teal-500"
+                      onError={(e) => {
+                        e.currentTarget.src = "https://images.unsplash.com/photo-1612349317150-e413f6a5b16d?w=150&auto=format&fit=crop&q=80";
+                      }}
+                      className="w-12 h-12 rounded-full object-cover ring-2 ring-teal-400 bg-slate-800 shrink-0"
                     />
                     <div>
-                      <h4 className="font-bold text-sm text-slate-900 dark:text-white">{item.name}</h4>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">{item.college}</p>
+                      <h4 className="font-extrabold text-sm text-white">{item.name}</h4>
+                      <p className="text-[11px] text-teal-400 font-medium">{item.college}</p>
                     </div>
                   </div>
                 </div>
 
                 {/* Score badge */}
-                <div className="my-4 p-3 rounded-xl bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800 flex items-center justify-between">
-                  <span className="text-xs font-bold text-teal-800 dark:text-teal-300">Score Jump:</span>
+                <div className="my-4 p-3.5 rounded-2xl bg-teal-950/80 border border-teal-800/80 flex items-center justify-between">
+                  <span className="text-xs font-bold text-teal-300">Score Jump:</span>
                   <div className="flex items-center gap-2 font-bold text-xs">
                     <span className="text-slate-400 line-through">{item.score_before}</span>
-                    <span className="text-teal-600 dark:text-teal-400 text-sm">→ {item.score_after} Marks</span>
+                    <span className="text-emerald-400 text-sm font-extrabold">→ {item.score_after} Marks</span>
                   </div>
                 </div>
 
-                <p className="text-xs text-slate-700 dark:text-slate-300 italic leading-relaxed">
+                <p className="text-xs text-slate-200 italic leading-relaxed">
                   "{item.quote}"
                 </p>
               </div>
 
-              <div className="mt-6 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-emerald-600 dark:text-emerald-400 font-bold">
-                <span className="flex items-center gap-1">
-                  <CheckCircle className="w-3.5 h-3.5" />
-                  {item.fmge_attempt}
+              <div className="mt-6 pt-4 border-t border-slate-800 flex items-center justify-between text-xs text-emerald-400 font-bold">
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle className="w-4 h-4 text-emerald-400" />
+                  <span>{item.fmge_attempt}</span>
                 </span>
                 <span className="flex text-amber-400 gap-0.5">
                   <Star className="w-3.5 h-3.5 fill-amber-400" />
