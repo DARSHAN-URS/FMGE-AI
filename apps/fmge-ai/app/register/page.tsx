@@ -46,6 +46,7 @@ export default function RegisterPage() {
         email,
         password,
         options: {
+          emailRedirectTo: typeof window !== "undefined" ? `${window.location.origin}/dashboard` : undefined,
           data: {
             full_name: fullName,
             phone,

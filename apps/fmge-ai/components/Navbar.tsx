@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ProductSwitcher } from "@healthcare-suite/ui";
+
 import { Stethoscope, Menu, X, Sun, Moon, ArrowRight, ShieldCheck } from "lucide-react";
 
 const WORKSPACE_ROUTES = [
@@ -75,12 +75,7 @@ export function Navbar() {
             </span>
           </Link>
 
-          {/* Product Switcher */}
-          <div className="hidden sm:block border-l border-slate-800 pl-3">
-            <React.Suspense fallback={null}>
-              <ProductSwitcher currentProduct="FMGE" />
-            </React.Suspense>
-          </div>
+
         </div>
 
         {/* Desktop Navigation Links */}
@@ -142,11 +137,7 @@ export function Navbar() {
       {/* Mobile Menu Drawer */}
       {mobileMenuOpen && (
         <div className="md:hidden bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-6 shadow-xl space-y-4">
-          <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
-            <React.Suspense fallback={null}>
-              <ProductSwitcher currentProduct="FMGE" />
-            </React.Suspense>
-          </div>
+
           <div className="flex flex-col space-y-3">
             {navLinks.map((link) => (
               <Link

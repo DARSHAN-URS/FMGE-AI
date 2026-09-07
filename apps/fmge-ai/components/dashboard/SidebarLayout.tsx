@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ProductSwitcher } from "@healthcare-suite/ui";
+
 import {
   Stethoscope, LayoutDashboard, Calendar, BookOpen, Clock, Bot,
   Stethoscope as CaseIcon, Layers, TrendingUp, Bookmark, FileText,
@@ -71,12 +71,7 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
           </Link>
         </div>
 
-        {/* Product Switcher */}
-        <div className="p-3 border-b border-slate-100 dark:border-slate-800">
-          <React.Suspense fallback={null}>
-            <ProductSwitcher currentProduct="FMGE" />
-          </React.Suspense>
-        </div>
+
 
         {/* Nav Links List */}
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
@@ -189,9 +184,7 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
                 </button>
               </div>
 
-              <React.Suspense fallback={null}>
-                <ProductSwitcher currentProduct="FMGE" />
-              </React.Suspense>
+
 
               <nav className="space-y-1 overflow-y-auto max-h-[70vh]">
                 {navItems.map((item) => (
