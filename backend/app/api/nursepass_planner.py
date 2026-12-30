@@ -81,7 +81,10 @@ async def generate_study_plan(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI planner returned invalid JSON roadmap") from exc
     roadmap = parsed.get("weekly_roadmap") if isinstance(parsed, dict) else None
     tasks_spec = parsed.get("todays_tasks") if isinstance(parsed, dict) else None
     if not isinstance(roadmap, list) or not roadmap:

@@ -97,7 +97,7 @@ origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins if origins else ["*"],
-    allow_origin_regex=r"https?://.*\.?(auraroutes\.com|nursepass\.com|netlify\.app|localhost|127\.0\.0\.1)(:\d+)?",
+    allow_origin_regex=r"https?://.*\.?(auraroutes\.com|nursepass\.com|nursepass\.in|fmge\.ai|netlify\.app|localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

@@ -144,7 +144,10 @@ async def evaluate_speaking_session(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI examiner returned invalid evaluation JSON") from exc
     if not isinstance(parsed, dict) or "overall_score_num" not in parsed:
         raise HTTPException(status_code=502, detail="AI examiner returned incomplete evaluation")
 

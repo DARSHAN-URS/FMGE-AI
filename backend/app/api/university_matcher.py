@@ -62,6 +62,8 @@ def match_universities(
         db.commit()
         db.refresh(db_match)
         return db_match
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"University matching failed: {str(e)}")
         raise HTTPException(
@@ -84,20 +86,6 @@ def get_matcher_history(
     return db.query(UniversityMatch).filter(
         UniversityMatch.user_id == user_id
     ).order_by(desc(UniversityMatch.created_at)).all()
-
-
-@router.get("/api/university/{uni_id}", response_model=UniversityResponse)
-def get_university_by_id(uni_id: str, db: Session = Depends(get_db)):
-    """
-    Retrieves specific university profile details from the catalog database.
-    """
-    uni = db.query(University).filter(University.id == uni_id).first()
-    if not uni:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="University profile not found in catalog."
-        )
-    return uni
 
 
 @router.get("/api/universities/catalog", response_model=List[UniversityResponse])
@@ -225,6 +213,21 @@ def save_comparison_matrix(
     return db_comp
 
 
+@router.get("/api/university/{uni_id}", response_model=UniversityResponse)
+def get_university_by_id(uni_id: str, db: Session = Depends(get_db)):
+    """
+    Retrieves specific university profile details from the catalog database.
+    Registered after /api/university/saved and other literal routes to prevent shadowing.
+    """
+    uni = db.query(University).filter(University.id == uni_id).first()
+    if not uni:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="University profile not found in catalog."
+        )
+    return uni
+
+
 # ─── Study in India Endpoints ───────────────────────────────────────────────
 
 @router.post("/api/india/college-matcher", response_model=IndianCollegeMatchResponse)
@@ -260,6 +263,8 @@ def match_indian_colleges(
         db.commit()
         db.refresh(db_match)
         return db_match
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Indian college matching failed: {str(e)}")
         raise HTTPException(

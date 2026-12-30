@@ -100,7 +100,10 @@ async def _run_tutor_completion(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception:
+        parsed = None
     if isinstance(parsed, dict) and parsed.get("reply"):
         reply = str(parsed["reply"])
         citations = parsed.get("citations") or []
@@ -203,7 +206,10 @@ async def analyze_clinical_image_prompt(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception:
+        parsed = None
     if not isinstance(parsed, dict):
         parsed = {"analysis": raw.strip(), "differential_diagnoses": [], "high_yield_pearls": []}
     return {"success": True, **parsed}
@@ -229,7 +235,10 @@ async def generate_flashcards(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI returned an invalid flashcard payload.") from exc
     cards = parsed.get("flashcards", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
     if not cards:
         raise HTTPException(status_code=502, detail="AI returned an invalid flashcard payload.")
@@ -256,7 +265,10 @@ async def generate_tutor_quiz(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI returned an invalid quiz payload.") from exc
     questions = parsed.get("questions", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
     if not questions:
         raise HTTPException(status_code=502, detail="AI returned an invalid quiz payload.")

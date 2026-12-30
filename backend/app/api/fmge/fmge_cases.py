@@ -337,15 +337,12 @@ async def evaluate_clinical_submission(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    eval_data = parse_ai_json(raw)
+    try:
+        eval_data = parse_ai_json(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI clinical examiner returned malformed evaluation JSON.") from exc
     if not isinstance(eval_data, dict):
-        eval_data = {
-            "overall_score": 0.0,
-            "diagnosis_correct": case.correct_diagnosis.lower() in payload.primary_diagnosis.lower(),
-            "feedback": raw,
-            "missed_steps": [],
-            "key_takeaways": case.learning_points or [],
-        }
+        raise HTTPException(status_code=502, detail="AI clinical examiner returned non-object evaluation payload.")
 
     overall_score = float(eval_data.get("overall_score", 0.0))
     session.primary_diagnosis = payload.primary_diagnosis.strip()

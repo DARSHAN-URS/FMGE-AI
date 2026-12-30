@@ -342,3 +342,28 @@ def get_public_platform_metrics(db: Session = Depends(get_db)):
         "eligibility_checks_completed": checks_completed,
         "country_breakdown": country_breakdown,
     }
+
+
+@router.delete("/notifications/{notif_id}")
+def delete_notification(
+    notif_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Deletes a notification record owned by the authenticated user.
+    Registered after all literal /api/notifications/* routes to avoid wildcard shadowing.
+    """
+    user_id = require_user_id(current_user)
+    notif = db.query(Notification).filter(
+        Notification.id == notif_id,
+        Notification.user_id == user_id
+    ).first()
+    if not notif:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Notification not found."
+        )
+    db.delete(notif)
+    db.commit()
+    return {"message": "Notification deleted successfully."}

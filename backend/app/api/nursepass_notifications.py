@@ -90,27 +90,6 @@ def mark_all_notifications_read(
     return {"status": "success"}
 
 
-@router.delete("/{notification_id}")
-def delete_notification(
-    notification_id: int,
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Deletes a single owned notification item."""
-    deleted = (
-        db.query(NursePassNotificationItem)
-        .filter(
-            NursePassNotificationItem.id == notification_id,
-            NursePassNotificationItem.user_id == current_user.id,
-        )
-        .delete()
-    )
-    db.commit()
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Notification not found")
-    return {"status": "success"}
-
-
 @router.get("/preferences")
 def get_notification_preferences(
     current_user: NursePassUserProfile = Depends(get_current_user),
@@ -178,3 +157,24 @@ def broadcast_announcement(
     db.commit()
     db.refresh(ann)
     return {"status": "success", "announcement": ann}
+
+
+@router.delete("/{notification_id}")
+def delete_notification(
+    notification_id: int,
+    current_user: NursePassUserProfile = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Deletes a single owned notification item."""
+    deleted = (
+        db.query(NursePassNotificationItem)
+        .filter(
+            NursePassNotificationItem.id == notification_id,
+            NursePassNotificationItem.user_id == current_user.id,
+        )
+        .delete()
+    )
+    db.commit()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"status": "success"}

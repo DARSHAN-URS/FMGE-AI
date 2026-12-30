@@ -63,6 +63,8 @@ def match_scholarships(
 
         db.commit()
         return recs
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Scholarship matching failed: {str(e)}")
         raise HTTPException(
@@ -148,6 +150,8 @@ def calculate_funding_plan(
             "plan": db_plan,
             "recommendations": ai_res.get("recommendations", [])
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Funding planning failed: {str(e)}")
         raise HTTPException(

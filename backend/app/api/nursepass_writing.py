@@ -223,7 +223,10 @@ async def evaluate_writing_submission(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI assessor returned invalid evaluation JSON") from exc
     if not isinstance(parsed, dict) or "overall_score_num" not in parsed:
         raise HTTPException(status_code=502, detail="AI assessor returned incomplete evaluation payload")
 
@@ -321,8 +324,11 @@ async def rewrite_paragraph_assistant(
         response_json=True,
     )
     raw = str(ai_res.get("completion", ""))
-    parsed = parse_ai_json(raw)
-    improved = str(parsed.get("improved_text") or "").strip()
+    try:
+        parsed = parse_ai_json(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="AI rewrite service returned invalid JSON") from exc
+    improved = str(parsed.get("improved_text") or "").strip() if isinstance(parsed, dict) else ""
     if not improved:
         raise HTTPException(status_code=502, detail="AI rewrite service returned empty text")
 

@@ -228,81 +228,6 @@ def get_chat_history(
     ]
 
 
-@router.get("/api/chat/{id}")
-def get_chat_session_details(
-    id: str,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Retrieves full details of a specific chat session (messages list + files list).
-    """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    
-    user_id = current_user.get("sub")
-    session = db.query(ChatSession).filter(ChatSession.id == id, ChatSession.user_id == user_id).first()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
-
-    messages = db.query(ChatMessage).filter(ChatMessage.session_id == id).order_by(ChatMessage.created_at).all()
-    files = db.query(ChatFile).filter(ChatFile.session_id == id).all()
-
-    return {
-        "session": {
-            "id": session.id,
-            "title": session.title,
-            "is_pinned": session.is_pinned,
-            "is_favorite": session.is_favorite,
-            "is_archived": session.is_archived
-        },
-        "messages": [
-            {
-                "id": m.id,
-                "role": m.role,
-                "content": m.content,
-                "created_at": m.created_at.isoformat() if m.created_at else None,
-                "feedbacks": [
-                    {"rating": f.rating, "comment": f.comment} for f in m.feedbacks
-                ]
-            }
-            for m in messages
-        ],
-        "files": [
-            {
-                "id": f.id,
-                "filename": f.filename,
-                "file_type": f.file_type,
-                "file_path": f.file_path,
-                "file_size": f.file_size
-            }
-            for f in files
-        ]
-    }
-
-
-@router.delete("/api/chat/{id}")
-def delete_chat_session(
-    id: str,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Deletes a conversation session from records.
-    """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    
-    user_id = current_user.get("sub")
-    session = db.query(ChatSession).filter(ChatSession.id == id, ChatSession.user_id == user_id).first()
-    if not session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
-
-    db.delete(session)
-    db.commit()
-    return {"message": "Chat session deleted successfully."}
-
-
 @router.put("/api/chat/rename")
 def rename_chat_session(
     payload: ChatSessionRename,
@@ -458,3 +383,78 @@ def pin_chat_session(
     session.is_pinned = not session.is_pinned
     db.commit()
     return {"message": "Chat session pin toggled.", "is_pinned": session.is_pinned}
+
+
+@router.get("/api/chat/{id}")
+def get_chat_session_details(
+    id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Retrieves full details of a specific chat session (messages list + files list).
+    """
+    if current_user.get("sub") == "guest_user":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    
+    user_id = current_user.get("sub")
+    session = db.query(ChatSession).filter(ChatSession.id == id, ChatSession.user_id == user_id).first()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
+
+    messages = db.query(ChatMessage).filter(ChatMessage.session_id == id).order_by(ChatMessage.created_at).all()
+    files = db.query(ChatFile).filter(ChatFile.session_id == id).all()
+
+    return {
+        "session": {
+            "id": session.id,
+            "title": session.title,
+            "is_pinned": session.is_pinned,
+            "is_favorite": session.is_favorite,
+            "is_archived": session.is_archived
+        },
+        "messages": [
+            {
+                "id": m.id,
+                "role": m.role,
+                "content": m.content,
+                "created_at": m.created_at.isoformat() if m.created_at else None,
+                "feedbacks": [
+                    {"rating": f.rating, "comment": f.comment} for f in m.feedbacks
+                ]
+            }
+            for m in messages
+        ],
+        "files": [
+            {
+                "id": f.id,
+                "filename": f.filename,
+                "file_type": f.file_type,
+                "file_path": f.file_path,
+                "file_size": f.file_size
+            }
+            for f in files
+        ]
+    }
+
+
+@router.delete("/api/chat/{id}")
+def delete_chat_session(
+    id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Deletes a conversation session from records.
+    """
+    if current_user.get("sub") == "guest_user":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    
+    user_id = current_user.get("sub")
+    session = db.query(ChatSession).filter(ChatSession.id == id, ChatSession.user_id == user_id).first()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat session not found")
+
+    db.delete(session)
+    db.commit()
+    return {"message": "Chat session deleted successfully."}

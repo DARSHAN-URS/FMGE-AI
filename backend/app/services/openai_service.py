@@ -40,13 +40,23 @@ class ReplicateOpenAIMock:
                     elif role == "user":
                         user_prompt = content or ""
 
+                if isinstance(kwargs.get("response_format"), dict) and kwargs["response_format"].get("type") == "json_object":
+                    system_prompt = (
+                        f"{system_prompt}\n"
+                        "Respond strictly with a single valid JSON object only, with no markdown code fences or commentary."
+                    ).strip()
+
+                rep_input = {
+                    "prompt": user_prompt,
+                    "system_prompt": system_prompt,
+                    "temperature": kwargs.get("temperature", 0.2),
+                }
+                if kwargs.get("max_tokens"):
+                    rep_input["max_tokens"] = kwargs["max_tokens"]
+
                 output = replicate.run(
                     "meta/meta-llama-3-70b-instruct",
-                    input={
-                        "prompt": user_prompt,
-                        "system_prompt": system_prompt,
-                        "temperature": kwargs.get("temperature", 0.2),
-                    },
+                    input=rep_input,
                 )
                 content = "".join(output)
 
@@ -72,11 +82,23 @@ class ReplicateOpenAIMock:
 
 
 def parse_ai_json(raw_text: str) -> Any:
-    """Strips optional markdown code fences and parses a JSON payload."""
+    """Strips optional markdown code fences or surrounding prose and parses a JSON payload."""
     cleaned = (raw_text or "").strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned)
-    return json.loads(cleaned.strip())
+    try:
+        return json.loads(cleaned.strip())
+    except json.JSONDecodeError:
+        # Handle models (e.g. Llama-3 on Replicate) that prepend prose or embed ```json blocks
+        fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", raw_text or "", flags=re.IGNORECASE)
+        if fenced:
+            return json.loads(fenced.group(1).strip())
+        for open_ch, close_ch in (("{", "}"), ("[", "]")):
+            start = cleaned.find(open_ch)
+            end = cleaned.rfind(close_ch)
+            if start != -1 and end > start:
+                return json.loads(cleaned[start : end + 1])
+        raise
 
 
 def get_ai_client():
