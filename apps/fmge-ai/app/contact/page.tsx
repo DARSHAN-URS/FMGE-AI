@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Mail, MapPin, MessageSquare, Send, CheckCircle2, AlertCircle } from "lucide-react";
-import { getApiBaseUrl } from "@/lib/api";
+import { submitContactLead } from "@/services/fmge_landing";
 
 export default function ContactPage() {
   const [name, setName] = useState("");
@@ -19,19 +19,11 @@ export default function ContactPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/fmge/contact`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim(),
-          message: subject ? `[${subject}] ${message.trim()}` : message.trim(),
-        }),
+      const data = await submitContactLead({
+        name: name.trim(),
+        email: email.trim(),
+        message: subject ? `[${subject}] ${message.trim()}` : message.trim(),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || `Failed to submit inquiry (HTTP ${res.status})`);
-      }
       setTicketId(data.ticket_id);
       setSubmitted(true);
       setName("");
