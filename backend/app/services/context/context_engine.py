@@ -144,7 +144,7 @@ class ContextEngine:
             if sop:
                 context["latest_sop"] = {
                     "title": sop.title,
-                    "course_name": sop.course_name,
+                    "course_name": sop.target_course,
                     "target_university": sop.target_university,
                     "created_at": sop.created_at.isoformat() if sop.created_at else None
                 }
@@ -152,11 +152,12 @@ class ContextEngine:
             # 4. Latest Visa audit check
             visa = db.query(VisaDocumentCheck).filter(VisaDocumentCheck.user_id == user_id).order_by(desc(VisaDocumentCheck.created_at)).first()
             if visa:
+                ai_resp = visa.ai_response if isinstance(visa.ai_response, dict) else {}
                 context["latest_visa_check"] = {
-                    "destination_country": visa.destination_country,
+                    "destination_country": visa.country,
                     "readiness_score": visa.readiness_score,
-                    "checklist_status": visa.checklist_status,
-                    "general_advice": visa.general_advice,
+                    "checklist_status": visa.status,
+                    "general_advice": ai_resp.get("risk_assessment") or visa.status,
                     "created_at": visa.created_at.isoformat() if visa.created_at else None
                 }
 
@@ -171,7 +172,12 @@ class ContextEngine:
                 })
 
             # 6. Uploaded documents checklist
-            docs = db.query(UploadedDocument).filter(UploadedDocument.user_id == user_id).all()
+            docs = (
+                db.query(UploadedDocument)
+                .join(VisaDocumentCheck, UploadedDocument.check_id == VisaDocumentCheck.id)
+                .filter(VisaDocumentCheck.user_id == user_id)
+                .all()
+            )
             for d in docs:
                 context["uploaded_documents"].append({
                     "filename": d.filename,

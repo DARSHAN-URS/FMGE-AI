@@ -1,130 +1,254 @@
-"""
-FMGE AI — AI Radiology, Pathology & Medical Image Interpretation Lab API Router
-================================================================================
-Provides dynamic endpoints for educational PACS medical image viewing, DICOM tags,
-interactive lesion annotation evaluation, side-by-side normal vs abnormal comparison,
-daily image challenges, and 100 high-yield IBQ revision sets.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
+from datetime import datetime
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
-import time
+from sqlalchemy.orm import Session
+
+from ...database import get_db
+from ...models_fmge import FMGEImageAnnotation, FMGEImageCase, FMGEUserProfile
+from .fmge_auth import get_fmge_current_user
 
 fmge_images_router = APIRouter(prefix="/images", tags=["FMGE AI Medical Image Lab"])
 
-# ── Schemas ─────────────────────────────────────────────────────────
 
-class AnnotationSubmitRequest(BaseModel):
-    user_id: str
-    image_id: str
-    annotation_box: Dict[str, float] # {x, y, width, height}
-    label: str # Lesion, Fracture, Tumor, Calcification
+class AnnotatePayload(BaseModel):
+    x: Optional[float] = None
+    y: Optional[float] = None
+    width: Optional[float] = None
+    height: Optional[float] = None
+    annotation_box: Optional[Dict[str, float]] = None
+    label: str = "Lesion"
 
 
-# ── Catalog Endpoint ────────────────────────────────────────────────
+def _compute_iou_pct(box_a: Dict[str, float], box_b: Dict[str, float]) -> float:
+    ax1 = float(box_a.get("x", 0))
+    ay1 = float(box_a.get("y", 0))
+    ax2 = ax1 + max(0.0, float(box_a.get("width", 0)))
+    ay2 = ay1 + max(0.0, float(box_a.get("height", 0)))
+
+    bx1 = float(box_b.get("x", 0))
+    by1 = float(box_b.get("y", 0))
+    bx2 = bx1 + max(0.0, float(box_b.get("width", 0)))
+    by2 = by1 + max(0.0, float(box_b.get("height", 0)))
+
+    inter_x1 = max(ax1, bx1)
+    inter_y1 = max(ay1, by1)
+    inter_x2 = min(ax2, bx2)
+    inter_y2 = min(ay2, by2)
+
+    inter_area = max(0.0, inter_x2 - inter_x1) * max(0.0, inter_y2 - inter_y1)
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter_area
+    if union <= 0:
+        return 0.0
+    return round((inter_area / union) * 100.0, 1)
+
 
 @fmge_images_router.get("/catalog")
-async def get_images_catalog():
-    """Returns 8 medical image laboratories and image taxonomy."""
-    labs = [
-        {"id": "radiology", "name": "AI Radiology Lab", "category": "Radiology", "subtypes": ["Chest X-Ray", "CT Brain", "MRI Spine", "Ultrasound"], "total_images": 1450, "completion_pct": 68.0},
-        {"id": "pathology", "name": "AI Pathology Lab", "category": "Pathology", "subtypes": ["Histopathology Slides", "Gross Specimens", "Cytology"], "total_images": 980, "completion_pct": 74.5},
-        {"id": "ecg", "name": "AI 12-Lead ECG Lab", "category": "Cardiology", "subtypes": ["STEMI / NSTEMI", "AV Blocks", "Arrhythmias", "Hyperkalemia"], "total_images": 850, "completion_pct": 82.0},
-        {"id": "dermatology", "name": "AI Dermatology Image Lab", "category": "Dermatology", "subtypes": ["Papulosquamous Lesions", "Rashes", "STDs"], "total_images": 620, "completion_pct": 89.0},
-        {"id": "hematology", "name": "AI Hematology Lab", "category": "Hematology", "subtypes": ["Peripheral Blood Smears", "Bone Marrow", "Leukemia"], "total_images": 540, "completion_pct": 62.0},
-        {"id": "microbiology", "name": "AI Microbiology Lab", "category": "Microbiology", "subtypes": ["Gram Stains", "Culture Plates", "Parasites", "Fungi"], "total_images": 480, "completion_pct": 71.0},
-        {"id": "ophthalmology", "name": "AI Ophthalmology Lab", "category": "Ophthalmology", "subtypes": ["Fundoscopy", "Retina", "Cataract", "Glaucoma"], "total_images": 420, "completion_pct": 80.0},
-        {"id": "challenges", "name": "Daily Visual Challenges", "category": "Challenge", "subtypes": ["Image of the Day", "ECG of the Day"], "total_images": 365, "completion_pct": 95.0}
-    ]
-    return {"success": True, "total_labs": len(labs), "labs": labs}
-
-
-# ── Single Image Viewer Metadata Endpoint ────────────────────────────
-
-@fmge_images_router.get("/{id}")
-async def get_image_details(id: str):
-    """Returns DICOM metadata, normal vs abnormal structures, annotations, and AI visual findings."""
+def get_image_catalog(
+    domain: Optional[str] = None,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    query = db.query(FMGEImageCase)
+    if domain and domain.lower() != "all":
+        query = query.filter(FMGEImageCase.domain.ilike(f"%{domain}%"))
+    items = query.all()
     return {
         "success": True,
-        "image": {
-            "id": id,
-            "title": "Chest X-Ray PA View: Right-Sided Tension Pneumothorax",
-            "domain": "Radiology",
-            "modality": "Chest X-Ray (PA View)",
-            "image_url": "https://images.unsplash.com/photo-1516549655169-df83a0774514?w=800&auto=format&fit=crop&q=80",
-            "dicom_tags": {
-                "patient_position": "Erect PA",
-                "kvp": "120 kV",
-                "exposure_time": "15 ms",
-                "radiology_view": "Posteroanterior"
-            },
-            "visual_findings": {
-                "important_findings": "Complete collapse of the right lung with visceral pleural line visible. Hyperlucent right hemithorax devoid of lung markings. Tracheal and mediastinal shift to the contralateral (left) side.",
-                "normal_structures": "Left lung field, ribs, diaphragm, cardiac silhouette.",
-                "abnormal_structures": "Visceral pleural line, right avascular hyperlucent space, mediastinal shift.",
-                "primary_diagnosis": "Right Tension Pneumothorax",
-                "differentials": ["Simple Pneumothorax", "Giant Bulla", "Congenital Emphysema"],
-                "fmge_high_yield_tip": "Immediate management = Needle thoracostomy (2nd intercostal space in mid-clavicular line or 5th ICS in anterior axillary line), followed by intercostal chest drain (ICD) placement."
+        "images": [
+            {
+                "id": item.id,
+                "lab_id": item.lab_id,
+                "title": item.title,
+                "domain": item.domain,
+                "modality": item.modality,
+                "image_url": item.image_url,
+                "dicom_tags": item.dicom_tags or {},
+                "visual_findings": item.visual_findings or {},
             }
-        }
+            for item in items
+        ],
     }
 
-
-# ── Annotation Submission Endpoint ──────────────────────────────────
-
-@fmge_images_router.post("/{id}/annotate")
-async def evaluate_annotation(id: str, request: AnnotationSubmitRequest):
-    """Evaluates student annotation box/arrow markers and calculates accuracy."""
-    return {
-        "success": True,
-        "image_id": id,
-        "annotation_accuracy_pct": 94.5,
-        "feedback": "Excellent visual identification! You correctly annotated the hyperlucent avascular pleural line indicating right tension pneumothorax."
-    }
-
-
-# ── Side-by-Side Comparison Endpoint ────────────────────────────────
 
 @fmge_images_router.get("/compare")
-async def get_image_comparison_pair(id_a: Optional[str] = "img-normal", id_b: Optional[str] = "img-patho"):
-    """Returns dual-pane side-by-side normal vs abnormal image comparison pair."""
+def get_comparison_pairs(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    cases = db.query(FMGEImageCase).all()
     return {
         "success": True,
-        "pair": {
-            "image_a": {
-                "title": "Normal Chest X-Ray (PA View)",
-                "image_url": "https://images.unsplash.com/photo-1576091160399-112ba8d25d1d?w=800&auto=format&fit=crop&q=80",
-                "key_feature": "Symmetrical vascular lung markings extending to peripheral 1/3 of both hemithoraces."
-            },
-            "image_b": {
-                "title": "Right Tension Pneumothorax Chest X-Ray",
-                "image_url": "https://images.unsplash.com/photo-1516549655169-df83a0774514?w=800&auto=format&fit=crop&q=80",
-                "key_feature": "Hyperlucent right hemithorax without lung markings + Tracheal shift to left side."
+        "cases": [
+            {
+                "id": c.id,
+                "title": c.title,
+                "domain": c.domain,
+                "modality": c.modality,
+                "image_url": c.image_url,
+                "visual_findings": c.visual_findings or {},
             }
-        }
+            for c in cases
+        ],
     }
 
 
-# ── Daily Challenge & Rapid Revision Endpoints ───────────────────────
-
 @fmge_images_router.get("/daily-challenge")
-async def get_daily_image_challenge():
-    """Returns today's Image of the Day & ECG Challenge."""
+def get_daily_image_challenge(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    cases = db.query(FMGEImageCase).order_by(FMGEImageCase.id.asc()).all()
+    if not cases:
+        raise HTTPException(status_code=404, detail="No medical images found in database.")
+    idx = datetime.utcnow().timetuple().tm_yday % len(cases)
+    c = cases[idx]
     return {
         "success": True,
-        "challenge_date": "2026-07-31",
-        "title": "Image of the Day: Histopathology of Reed-Sternberg Cell",
-        "modality": "Lymph Node Histopathology",
-        "xp_reward": 50
+        "challenge": {
+            "id": c.id,
+            "title": c.title,
+            "domain": c.domain,
+            "modality": c.modality,
+            "image_url": c.image_url,
+            "dicom_tags": c.dicom_tags or {},
+            "visual_findings": c.visual_findings or {},
+        },
     }
 
 
 @fmge_images_router.get("/rapid-revision")
-async def get_rapid_ibq_revision():
-    """Returns 100 high-yield medical image revision set."""
+def get_image_rapid_revision(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    cases = db.query(FMGEImageCase).all()
     return {
         "success": True,
-        "total_images": 100,
-        "estimated_duration_mins": 30,
-        "focus_areas": ["Radiology Sign Interpretations", "ECG Arrhythmias", "Dermatology Lesions"]
+        "cards": [
+            {
+                "id": c.id,
+                "title": c.title,
+                "domain": c.domain,
+                "modality": c.modality,
+                "image_url": c.image_url,
+                "diagnosis": (c.visual_findings or {}).get("diagnosis", c.title),
+                "fmge_tip": (c.visual_findings or {}).get("fmge_tip", ""),
+                "summary": (c.visual_findings or {}).get("summary", ""),
+            }
+            for c in cases
+        ],
+    }
+
+
+@fmge_images_router.get("/{id}")
+def get_image_detail(
+    id: str,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    case = (
+        db.query(FMGEImageCase)
+        .filter((FMGEImageCase.id == id) | (FMGEImageCase.lab_id == id))
+        .first()
+    )
+    if not case:
+        raise HTTPException(status_code=404, detail="Image case not found.")
+
+    user_annotations = (
+        db.query(FMGEImageAnnotation)
+        .filter(
+            FMGEImageAnnotation.user_id == current_user.id,
+            FMGEImageAnnotation.image_id == case.id,
+        )
+        .order_by(FMGEImageAnnotation.created_at.desc())
+        .all()
+    )
+
+    return {
+        "success": True,
+        "image": {
+            "id": case.id,
+            "lab_id": case.lab_id,
+            "title": case.title,
+            "domain": case.domain,
+            "modality": case.modality,
+            "image_url": case.image_url,
+            "dicom_tags": case.dicom_tags or {},
+            "visual_findings": case.visual_findings or {},
+            "target_box": case.target_box or {},
+        },
+        "annotations": [
+            {
+                "id": a.id,
+                "label": a.label,
+                "annotation_box": a.annotation_box,
+                "accuracy_pct": a.accuracy_pct,
+                "feedback": a.feedback,
+                "created_at": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in user_annotations
+        ],
+    }
+
+
+@fmge_images_router.post("/{id}/annotate")
+def annotate_medical_image(
+    id: str,
+    payload: AnnotatePayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    case = (
+        db.query(FMGEImageCase)
+        .filter((FMGEImageCase.id == id) | (FMGEImageCase.lab_id == id))
+        .first()
+    )
+    if not case:
+        raise HTTPException(status_code=404, detail="Image case not found.")
+
+    user_box = payload.annotation_box or {
+        "x": float(payload.x or 0),
+        "y": float(payload.y or 0),
+        "width": float(payload.width or 20),
+        "height": float(payload.height or 20),
+    }
+    target_box = case.target_box or {"x": 20, "y": 20, "width": 40, "height": 40}
+    iou_pct = _compute_iou_pct(user_box, target_box)
+
+    target_diag = str((case.visual_findings or {}).get("diagnosis") or case.title)
+    label_match = any(
+        word in target_diag.lower()
+        for word in payload.label.lower().split()
+        if len(word) >= 4
+    )
+    combined_acc = round(min(100.0, iou_pct * 0.8 + (20.0 if label_match else 0.0)), 1)
+
+    feedback = (
+        f"Localization IoU: {iou_pct}%. "
+        f"{'Diagnostic label matches key pathology.' if label_match else 'Refine diagnostic terminology to match target finding: ' + target_diag}."
+    )
+
+    ann = FMGEImageAnnotation(
+        user_id=current_user.id,
+        image_id=case.id,
+        annotation_box=user_box,
+        label=payload.label.strip() or "Annotated Region",
+        accuracy_pct=combined_acc,
+        feedback=feedback,
+    )
+    db.add(ann)
+    db.commit()
+    db.refresh(ann)
+
+    return {
+        "success": True,
+        "annotation_id": ann.id,
+        "iou_pct": iou_pct,
+        "accuracy_pct": combined_acc,
+        "target_box": target_box,
+        "feedback": feedback,
     }

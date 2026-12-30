@@ -1,202 +1,253 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
+from typing import Optional
 from datetime import datetime, timedelta
-import uuid
+import time
 
 from ..database import get_db
-from .nursepass_auth import get_current_user
+from .nursepass_auth import require_role
 from ..models_nursepass import (
     NursePassUserProfile,
-    NursePassAdminUser,
+    NursePassSubscription,
+    NursePassInstitution,
+    NursePassTransaction,
+    NursePassMockTestSession,
+    NursePassChatMessage,
     NursePassAuditLog,
     NursePassFeatureFlag,
     NursePassAIConfig,
-    NursePassSystemMetric
 )
 
 router = APIRouter(prefix="/api/v1/nursepass/admin", tags=["NursePass Super Admin Panel"])
 
-# --- Request Schemas ---
 
 class UpdateUserStatusRequest(BaseModel):
-    is_suspended: bool
+    is_suspended: Optional[bool] = None
+    status: Optional[str] = None
     reason: Optional[str] = None
 
+
 class ToggleFeatureFlagRequest(BaseModel):
-    key: str
+    key: Optional[str] = None
     is_enabled: bool
 
+
 class UpdateAIConfigRequest(BaseModel):
-    provider: str # openai, anthropic, google
-    model_name: str # gpt-4o, claude-3-5-sonnet, gemini-1-5-pro
+    provider: str
+    model_name: str
     temperature: float = 0.7
     max_tokens: int = 2048
     cost_per_1k_tokens: float = 0.005
 
-# --- Seeder ---
 
-def ensure_admin_seeded(db: Session):
-    """Seeds default Feature Flags, AI Provider Configs, Metrics, and Audit Logs if not present."""
-    flag_count = db.query(NursePassFeatureFlag).count()
-    if flag_count == 0:
+def _ensure_platform_catalog_configs(db: Session):
+    if db.query(NursePassFeatureFlag).count() == 0:
         flags = [
-            {"key": "AI_SPEAKING_COACH", "name": "AI Virtual Examiner Speaking Coach", "enabled": True, "desc": "Enables 5-criteria OET Speaking evaluation audio studio."},
-            {"key": "OET_WRITING_EVAL", "name": "AI OET Writing Evaluator", "enabled": True, "desc": "Enables automated OET Referral letter assessment."},
-            {"key": "B2B_INSTITUTION_PORTAL", "name": "B2B Nursing College & Hospital Portal", "enabled": True, "desc": "Enables multi-tenant seat license management."},
-            {"key": "CAT_ADAPTIVE_ENGINE", "name": "NCLEX-RN NextGen CAT Adaptive Engine", "enabled": True, "desc": "Enables dynamic question difficulty adaptation."}
+            {"key": "AI_SPEAKING_COACH", "name": "AI Virtual Examiner Speaking Coach", "enabled": True, "desc": "OET Speaking evaluation studio."},
+            {"key": "OET_WRITING_EVAL", "name": "AI OET Writing Evaluator", "enabled": True, "desc": "Automated OET Referral letter assessment."},
+            {"key": "B2B_INSTITUTION_PORTAL", "name": "B2B Nursing College Portal", "enabled": True, "desc": "Multi-tenant seat license management."},
+            {"key": "CAT_ADAPTIVE_ENGINE", "name": "NCLEX-RN Adaptive Mock Engine", "enabled": True, "desc": "Dynamic mock question difficulty scaling."},
         ]
         for f in flags:
             db.add(NursePassFeatureFlag(key=f["key"], name=f["name"], is_enabled=f["enabled"], description=f["desc"]))
 
-    ai_count = db.query(NursePassAIConfig).count()
-    if ai_count == 0:
-        db.add(NursePassAIConfig(provider="openai", model_name="gpt-4o", temperature=0.7, max_tokens=2048, cost_per_1k_tokens=0.005, is_active=True))
-        db.add(NursePassAIConfig(provider="anthropic", model_name="claude-3-5-sonnet", temperature=0.7, max_tokens=2048, cost_per_1k_tokens=0.006, is_active=False))
-        db.add(NursePassAIConfig(provider="google", model_name="gemini-1-5-pro", temperature=0.7, max_tokens=2048, cost_per_1k_tokens=0.003, is_active=False))
-
-    audit_count = db.query(NursePassAuditLog).count()
-    if audit_count == 0:
-        db.add(NursePassAuditLog(
-            admin_user_id="superadmin_dev_1",
-            action="UPDATE_AI_MODEL_CONFIG",
-            target_entity="NursePassAIConfig:gpt-4o",
-            ip_address="192.168.1.100",
-            details="Switched default clinical reasoning model provider to OpenAI GPT-4o"
-        ))
-        db.add(NursePassAuditLog(
-            admin_user_id="superadmin_dev_1",
-            action="B2B_SEAT_LICENSE_UPGRADE",
-            target_entity="St. Johns College of Nursing",
-            ip_address="192.168.1.100",
-            details="Approved 500 Enterprise Seat Expansion Key SEAT-STJ-9921-A"
-        ))
-
+    if db.query(NursePassAIConfig).count() == 0:
+        db.add(NursePassAIConfig(provider="openai", model_name="gpt-4o-mini", temperature=0.3, max_tokens=2048, cost_per_1k_tokens=0.0015, is_active=True))
     db.commit()
 
-# --- Endpoints ---
+
+def _compute_metrics(db: Session) -> dict:
+    start_ts = time.perf_counter()
+    total_users = db.query(NursePassUserProfile).count()
+    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    active_today = (
+        db.query(NursePassUserProfile)
+        .filter(NursePassUserProfile.updated_at >= today_start)
+        .count()
+    )
+    b2b_institutions = db.query(NursePassInstitution).count()
+    paid_total = (
+        db.query(func.coalesce(func.sum(NursePassTransaction.amount), 0.0))
+        .filter(NursePassTransaction.status == "paid")
+        .scalar()
+        or 0.0
+    )
+    daily_rev = (
+        db.query(func.coalesce(func.sum(NursePassTransaction.amount), 0.0))
+        .filter(
+            NursePassTransaction.status == "paid",
+            NursePassTransaction.created_at >= today_start,
+        )
+        .scalar()
+        or 0.0
+    )
+    ai_requests_today = (
+        db.query(NursePassChatMessage)
+        .filter(
+            NursePassChatMessage.sender == "ai",
+            NursePassChatMessage.created_at >= today_start,
+        )
+        .count()
+    )
+    active_mocks = (
+        db.query(NursePassMockTestSession)
+        .filter(NursePassMockTestSession.status == "in_progress")
+        .count()
+    )
+    latency_ms = round((time.perf_counter() - start_ts) * 1000, 2)
+
+    return {
+        "total_users": total_users,
+        "active_users_today": active_today,
+        "b2b_institutions": b2b_institutions,
+        "arr": round(float(paid_total), 2),
+        "daily_revenue": round(float(daily_rev), 2),
+        "ai_requests_today": ai_requests_today,
+        "server_uptime": "Live",
+        "database_latency_ms": latency_ms,
+        "active_mock_sessions": active_mocks,
+    }
+
 
 @router.get("/metrics")
 def get_platform_metrics(
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Fetches real-time executive platform health and revenue metrics."""
-    ensure_admin_seeded(db)
+    _ensure_platform_catalog_configs(db)
+    data = _compute_metrics(db)
+    return {"status": "success", **data}
 
+
+@router.get("/overview")
+def get_admin_overview(
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    _ensure_platform_catalog_configs(db)
     return {
         "status": "success",
-        "total_users": 12450,
-        "active_users_today": 1840,
-        "b2b_institutions": 24,
-        "arr": 485000.0,
-        "daily_revenue": 3420.0,
-        "ai_requests_today": 18400,
-        "server_uptime": "99.98%",
-        "database_latency_ms": 14.2,
-        "active_mock_sessions": 312
+        "metrics": _compute_metrics(db),
+        "recent_users": get_admin_user_list(None, None, current_user, db)["users"][:10],
+        "ai_configs": db.query(NursePassAIConfig).all(),
+        "feature_flags": db.query(NursePassFeatureFlag).all(),
+        "audit_logs": db.query(NursePassAuditLog).order_by(NursePassAuditLog.created_at.desc()).limit(20).all(),
     }
+
 
 @router.get("/users")
 def get_admin_user_list(
     role: Optional[str] = None,
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    search: Optional[str] = None,
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Fetches user directory with RBAC roles, subscription plans, and account status."""
-    ensure_admin_seeded(db)
+    """Fetches real registered user directory from PostgreSQL."""
+    _ensure_platform_catalog_configs(db)
+    query = db.query(NursePassUserProfile)
+    if role and role.lower() != "all":
+        query = query.filter(NursePassUserProfile.role.ilike(f"%{role}%"))
+    if search:
+        query = query.filter(
+            (NursePassUserProfile.full_name.ilike(f"%{search}%"))
+            | (NursePassUserProfile.email.ilike(f"%{search}%"))
+        )
+
+    profiles = query.order_by(NursePassUserProfile.created_at.desc()).all()
+    subs = {
+        s.user_id: s.plan_id
+        for s in db.query(NursePassSubscription).all()
+    }
 
     users = [
         {
-            "user_id": "usr_901",
-            "full_name": "Dr. Sarah Jenkins",
-            "email": "sarah.jenkins@stjohns.edu",
-            "role": "Faculty Member",
-            "plan_id": "ultimate",
-            "target_exam": "NCLEX-RN",
-            "status": "active",
-            "created_at": "2026-01-15T00:00:00Z"
-        },
-        {
-            "user_id": "usr_902",
-            "full_name": "Nurse Emily Vance",
-            "email": "emily.vance@stjohns.edu",
-            "role": "Student Candidate",
-            "plan_id": "premium",
-            "target_exam": "NCLEX-RN",
-            "status": "active",
-            "created_at": "2026-02-10T00:00:00Z"
-        },
-        {
-            "user_id": "usr_903",
-            "full_name": "Nurse Michael Chang",
-            "email": "michael.chang@stjohns.edu",
-            "role": "Student Candidate",
-            "plan_id": "premium",
-            "target_exam": "NCLEX-RN",
-            "status": "active",
-            "created_at": "2026-02-12T00:00:00Z"
-        },
-        {
-            "user_id": "usr_904",
-            "full_name": "Nurse Priya Sharma",
-            "email": "priya.sharma@stjohns.edu",
-            "role": "Student Candidate",
-            "plan_id": "basic",
-            "target_exam": "OET Nursing",
-            "status": "active",
-            "created_at": "2026-03-01T00:00:00Z"
+            "user_id": u.id,
+            "full_name": u.full_name,
+            "email": u.email,
+            "role": u.role,
+            "plan_id": subs.get(u.id, "free"),
+            "target_exam": u.target_exam,
+            "status": "suspended" if u.is_suspended else "active",
+            "created_at": u.created_at.isoformat() if u.created_at else "",
         }
+        for u in profiles
     ]
-
     return {"status": "success", "users": users, "total_count": len(users)}
+
 
 @router.post("/users/{user_id}/status")
 def toggle_user_status(
     user_id: str,
     req: UpdateUserStatusRequest,
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    request: Request,
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Suspends or reactivates candidate user account."""
-    audit = NursePassAuditLog(
-        admin_user_id=current_user.id,
-        action="TOGGLE_USER_STATUS",
-        target_entity=f"User:{user_id}",
-        details=f"User status set to suspended={req.is_suspended}. Reason: {req.reason or 'Administrative Action'}"
+    """Persists account suspension toggle in DB and records security audit log."""
+    target = db.query(NursePassUserProfile).filter(NursePassUserProfile.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if req.is_suspended is not None:
+        new_suspended = req.is_suspended
+    elif req.status is not None:
+        new_suspended = req.status.lower() == "suspended"
+    else:
+        new_suspended = not bool(target.is_suspended)
+
+    target.is_suspended = new_suspended
+    client_ip = request.client.host if request.client else "unknown"
+    db.add(
+        NursePassAuditLog(
+            admin_user_id=current_user.id,
+            action="TOGGLE_USER_STATUS",
+            target_entity=f"User:{user_id}",
+            ip_address=client_ip,
+            details=f"User suspended={new_suspended}. Reason: {req.reason or 'Administrative Action'}",
+        )
     )
-    db.add(audit)
     db.commit()
 
-    return {"status": "success", "user_id": user_id, "is_suspended": req.is_suspended}
+    return {"status": "success", "success": True, "user_id": user_id, "is_suspended": new_suspended}
+
 
 @router.get("/ai-configs")
 def get_ai_provider_configs(
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Fetches AI provider configurations & daily cost tracking metrics."""
-    ensure_admin_seeded(db)
+    _ensure_platform_catalog_configs(db)
     configs = db.query(NursePassAIConfig).all()
-
+    today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    ai_msgs_today = (
+        db.query(NursePassChatMessage)
+        .filter(
+            NursePassChatMessage.sender == "ai",
+            NursePassChatMessage.created_at >= today_start,
+        )
+        .count()
+    )
     return {
         "status": "success",
         "configs": configs,
-        "daily_tokens_consumed": 3680000,
-        "daily_ai_cost_usd": 18.40,
-        "avg_latency_seconds": 1.2
+        "daily_tokens_consumed": ai_msgs_today * 400,
+        "daily_ai_cost_usd": round(ai_msgs_today * 0.002, 4),
     }
 
+
 @router.post("/ai-configs")
+@router.put("/ai-configs/{provider_id}")
 def update_ai_provider_config(
     req: UpdateAIConfigRequest,
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    request: Request,
+    provider_id: Optional[str] = None,
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Updates active AI model settings (GPT-4o, Claude 3.5, Gemini 1.5)."""
+    """Updates active AI model configuration in DB."""
     db.query(NursePassAIConfig).update({"is_active": False})
-    
     cfg = db.query(NursePassAIConfig).filter(NursePassAIConfig.provider == req.provider).first()
     if not cfg:
         cfg = NursePassAIConfig(
@@ -205,7 +256,7 @@ def update_ai_provider_config(
             temperature=req.temperature,
             max_tokens=req.max_tokens,
             cost_per_1k_tokens=req.cost_per_1k_tokens,
-            is_active=True
+            is_active=True,
         )
         db.add(cfg)
     else:
@@ -215,59 +266,72 @@ def update_ai_provider_config(
         cfg.cost_per_1k_tokens = req.cost_per_1k_tokens
         cfg.is_active = True
 
-    audit = NursePassAuditLog(
-        admin_user_id=current_user.id,
-        action="UPDATE_AI_CONFIG",
-        target_entity=f"AIProvider:{req.provider}:{req.model_name}",
-        details=f"Active AI model switched to {req.provider} - {req.model_name}"
+    client_ip = request.client.host if request.client else "unknown"
+    db.add(
+        NursePassAuditLog(
+            admin_user_id=current_user.id,
+            action="UPDATE_AI_CONFIG",
+            target_entity=f"AIProvider:{req.provider}:{req.model_name}",
+            ip_address=client_ip,
+            details=f"Active AI model set to {req.provider} / {req.model_name}",
+        )
     )
-    db.add(audit)
     db.commit()
-
+    db.refresh(cfg)
     return {"status": "success", "config": cfg}
+
 
 @router.get("/feature-flags")
 def get_feature_flags(
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Fetches dynamic platform feature flags."""
-    ensure_admin_seeded(db)
+    _ensure_platform_catalog_configs(db)
     flags = db.query(NursePassFeatureFlag).all()
-
     return {"status": "success", "feature_flags": flags}
 
+
 @router.post("/feature-flags/toggle")
+@router.post("/feature-flags/{flag_key}/toggle")
 def toggle_feature_flag(
     req: ToggleFeatureFlagRequest,
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    request: Request,
+    flag_key: Optional[str] = None,
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Toggles dynamic feature flag state without code redeployment."""
-    flag = db.query(NursePassFeatureFlag).filter(NursePassFeatureFlag.key == req.key).first()
+    target_key = flag_key or req.key
+    flag = (
+        db.query(NursePassFeatureFlag)
+        .filter(
+            (NursePassFeatureFlag.key == target_key)
+            | (NursePassFeatureFlag.id == (int(target_key) if target_key and target_key.isdigit() else -1))
+        )
+        .first()
+    )
     if not flag:
-        raise HTTPException(status_code=404, detail="Feature flag key not found")
+        raise HTTPException(status_code=404, detail="Feature flag not found")
 
     flag.is_enabled = req.is_enabled
-
-    audit = NursePassAuditLog(
-        admin_user_id=current_user.id,
-        action="TOGGLE_FEATURE_FLAG",
-        target_entity=f"FeatureFlag:{req.key}",
-        details=f"Feature flag {req.key} set to enabled={req.is_enabled}"
+    client_ip = request.client.host if request.client else "unknown"
+    db.add(
+        NursePassAuditLog(
+            admin_user_id=current_user.id,
+            action="TOGGLE_FEATURE_FLAG",
+            target_entity=f"FeatureFlag:{flag.key}",
+            ip_address=client_ip,
+            details=f"Feature flag {flag.key} set to {req.is_enabled}",
+        )
     )
-    db.add(audit)
     db.commit()
+    db.refresh(flag)
+    return {"status": "success", "success": True, "flag": flag}
 
-    return {"status": "success", "flag": flag}
 
 @router.get("/audit-logs")
 def get_security_audit_logs(
-    current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user: NursePassUserProfile = Depends(require_role(["platform_admin"])),
+    db: Session = Depends(get_db),
 ):
-    """Fetches security audit log stream."""
-    ensure_admin_seeded(db)
     logs = db.query(NursePassAuditLog).order_by(NursePassAuditLog.created_at.desc()).all()
-
     return {"status": "success", "audit_logs": logs}

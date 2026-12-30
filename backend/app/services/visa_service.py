@@ -1,339 +1,221 @@
-import os
+import base64
 import json
 import logging
-from .openai_service import ReplicateOpenAIMock
-from typing import Dict, Any, List
+import os
+import re
+import zlib
+from typing import Any, Dict, List
+from fastapi import HTTPException, status
 
 from ..config import settings
+from .openai_service import parse_ai_json, require_ai_client
+from .storage_service import download_file_from_supabase
 
 logger = logging.getLogger(__name__)
 
-# Initialize Replicate mock client
-openai_client = None
-if settings.openai_api_key:
-    try:
-        if settings.openai_api_key.startswith("sk-"):
-            import openai
-            openai_client = openai.OpenAI(api_key=settings.openai_api_key)
-            logger.info("Official OpenAI client initialized successfully in Visa Service.")
-        else:
-            openai_client = ReplicateOpenAIMock(api_key=settings.openai_api_key)
-            logger.info("Replicate client proxy initialized successfully in Visa Service.")
-    except Exception as e:
-        logger.error(f"Failed to initialize OpenAI client in Visa: {str(e)}")
 
 def load_country_visa_rules(country: str) -> Dict[str, Any]:
     """
-    Dynamically loads country-specific validation rules from JSON files.
+    Loads country-specific visa validation rules from backend/data/visa_rules/*.json.
+    Raises HTTP 404 if no rules file exists for the requested destination.
     """
-    country_clean = country.lower().strip()
-    rules_dir = os.path.join("backend", "data", "visa_rules")
-    file_path = os.path.join(rules_dir, f"{country_clean}.json")
-    
-    # Check absolute path fallback
-    if not os.path.exists(file_path):
-        # Try local folder directly (current directory might be backend/)
-        file_path = os.path.join("data", "visa_rules", f"{country_clean}.json")
-
-    if os.path.exists(file_path):
-        try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                logger.info(f"Loaded rules file for: {country}")
+    country_clean = country.lower().strip().replace(" ", "_")
+    candidate_paths = [
+        os.path.join("backend", "data", "visa_rules", f"{country_clean}.json"),
+        os.path.join("data", "visa_rules", f"{country_clean}.json"),
+        os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+            "data",
+            "visa_rules",
+            f"{country_clean}.json",
+        ),
+    ]
+    for path in candidate_paths:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except Exception as e:
-            logger.error(f"Error parsing rules file: {str(e)}")
-            
-    # Default fallback rules
-    logger.warning(f"Rules file not found for {country}. Resolving default rules.")
-    return {
-        "country": country,
-        "required_documents": ["Passport", "Bank Statements", "Letter of Acceptance"],
-        "optional_documents": ["Language Test", "SOP"],
-        "validation_rules": {
-            "Passport": "Must be valid for travel with at least 6 months remaining.",
-            "Bank Statements": "Must show sufficient balance to cover first-year study fees and living costs.",
-            "Letter of Acceptance": "Must be official admission letter from target university."
-        },
-        "critical_rules": ["Passport validity check", "Financial coverage checks"],
-        "ai_instructions": "Review basic document expirations and finance balances.",
-        "pass_examples": "Valid documents uploaded.",
-        "fail_examples": "Missing bank statements, expired passport."
-    }
 
-def simulate_document_ocr_text(doc_type: str, filename: str) -> str:
-    """
-    Simulates OCR document text parsing to provide realistic inputs to ChatGPT.
-    """
-    name_clean = filename.lower()
-    
-    if "passport" in name_clean or doc_type == "Passport":
-        # Check if expired in filename simulation
-        expiry_year = 2028
-        if "expired" in name_clean:
-            expiry_year = 2023
-        return f"Passport Document OCR Extract.\nPassport No: Z9834512\nNationality: Indian\nName: Priyan Bose\nGender: M\nDOB: 1999-05-15\nExpiry Date: {expiry_year}-10-20\nBlank Pages: 4\nAuthority: Govt of India"
-        
-    elif "bank" in name_clean or "statement" in name_clean or doc_type == "Bank Statements":
-        balance = 1600000
-        days = 32
-        if "low" in name_clean:
-            balance = 250000
-        if "short" in name_clean:
-            days = 10
-        return f"Bank Savings Account Statement.\nAccount Holder: Priyan Bose\nAccount No: 109283749\nCurrency: INR\nClosing Balance: {balance} INR\nConsecutive holding period of current balance: {days} days\nAverage monthly deposit: 80,000 INR"
-        
-    elif "acceptance" in name_clean or "loa" in name_clean or "cas" in name_clean or doc_type in ["Letter of Acceptance", "Confirmation of Acceptance for Studies (CAS)"]:
-        dli = "O19358248"
-        if "unapproved" in name_clean:
-            dli = "O00000000"
-        return f"University Admission Offer.\nInstitution: University of Toronto\nDLI Number: {dli}\nStudent Name: Priyan Bose\nProgram: Master of Science in Computer Science\nIntake Term: Sept 2026\nDuration: 2 Years\nFirst Year Tuition Cost: 32,000 CAD"
-        
-    elif "ielts" in name_clean or "toefl" in name_clean or doc_type == "IELTS / TOEFL / PTE":
-        overall = 7.0
-        writing = 6.5
-        if "low" in name_clean:
-            overall = 5.5
-            writing = 5.0
-        return f"IELTS Test Report Form.\nCandidate Name: Priyan Bose\nTest Date: 2025-08-12\nListening: 7.5\nReading: 7.0\nWriting: {writing}\nSpeaking: 7.0\nOverall Band Score: {overall}"
-        
-    elif "insurance" in name_clean or doc_type == "Overseas Student Health Cover (OSHC)":
-        return "OSHC Health Cover Policy.\nInsured: Priyan Bose\nPolicy Type: Single Student Cover\nStart Date: 2026-08-15\nEnd Date: 2028-08-15\nCover Value: Full medical inpatient cover"
-        
-    elif "medical" in name_clean or doc_type == "GAMCA Medical Fit Certificate":
-        status = "FIT"
-        if "unfit" in name_clean:
-            status = "UNFIT"
-        return f"GAMCA GCC Medical Assessment.\nCandidate Name: Priyan Bose\nGAMCA Slip No: 981245\nResult Status: {status}\nDiagnostic summary: Chest X-ray clear, blood pressure normal."
-        
-    elif "pcc" in name_clean or "police" in name_clean or doc_type == "Police Clearance Certificate":
-        days_old = 15
-        if "old" in name_clean:
-            days_old = 120
-        return f"Police Clearance Certificate.\nIssued To: Priyan Bose\nDate of Issue: {days_old} days ago\nCriminal Record Status: NIL / No criminal records logged."
-        
-    elif "neet" in name_clean or doc_type == "NEET Score Card":
-        score = 610
-        if "fail" in name_clean or "low" in name_clean:
-            score = 110
-        return f"NEET (UG) Result Score Card.\nRoll Number: 3908201948\nCandidate Name: Priyan Bose\nScore: {score} / 720\nPercentile: 98.5%\nAll India Rank: 12500\nCategory: General\nStatus: Qualified for MBBS Counselling"
-        
-    elif "12th" in name_clean or "marksheet" in name_clean or doc_type == "Class 12 Marksheet":
-        pcb_marks = 85
-        if "low" in name_clean:
-            pcb_marks = 45
-        return f"Central Board of Secondary Education - Class XII Marksheet.\nName: Priyan Bose\nPhysics: {pcb_marks}/100\nChemistry: {pcb_marks-5}/100\nBiology: {pcb_marks+5}/100\nMathematics: 85/100\nEnglish: 90/100\nResult: PASS"
-        
-    elif "10th" in name_clean or doc_type == "Class 10 Marksheet":
-        return "Central Board of Secondary Education - Class X Certificate.\nName: Priyan Bose\nDOB: 1999-05-15\nCGPA: 9.2\nResult: PASS"
-        
-    elif "dasa" in name_clean or "ciwg" in name_clean or doc_type == "DASA/CIWG Certificate":
-        return "DASA / CIWG Placement Eligibility Certificate.\nApplicant: Priyan Bose\nSponsor Nationality: NRI / Foreign Citizen\nSchooling Abroad: Classes 11 and 12 completed at Indian High School, Dubai, UAE\nEligibility Status: Approved under DASA/CIWG quota"
-        
-    elif "sponsor" in name_clean or doc_type == "NRI Sponsor Documents":
-        return "NRI Sponsor Documentation Packet.\nSponsor Name: Joy Bose\nRelationship to Applicant: Father\nSponsor Residence: Dubai, UAE\nSponsor Passport: Z8761234\nSponsor Bank Account Closing Balance: 35,000 USD"
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"Visa checklist rules not found for destination: {country}",
+    )
 
-    # Generic OCR template
-    return f"OCR Text Extract from file: {filename}\nCategory: {doc_type}\nName Match: Priyan Bose\nContent validity signature: Standard Official Document Stamp."
+
+def _extract_pdf_text_bytes(raw_bytes: bytes) -> str:
+    """
+    Extracts readable text streams (including FlateDecode compressed streams) from PDF bytes
+    using Python stdlib without any mock/synthetic text.
+    """
+    extracted_chunks: List[str] = []
+
+    for match in re.finditer(rb"stream[\r\n]+(.*?)[\r\n]+endstream", raw_bytes, flags=re.DOTALL):
+        stream_data = match.group(1)
+        for candidate in (stream_data,):
+            try:
+                decompressed = zlib.decompress(candidate)
+            except Exception:
+                decompressed = candidate
+            text_hits = re.findall(rb"\(([^()\\]{2,200})\)", decompressed)
+            for hit in text_hits:
+                decoded = hit.decode("latin-1", errors="ignore").strip()
+                if decoded:
+                    extracted_chunks.append(decoded)
+
+    # Also capture uncompressed readable ASCII lines
+    if not extracted_chunks:
+        printable = re.findall(rb"[A-Za-z0-9,.;:/\-@#() ]{12,}", raw_bytes)
+        for item in printable[:200]:
+            line = item.decode("latin-1", errors="ignore").strip()
+            if not line.startswith(("%PDF", "endobj", "xref", "trailer")):
+                extracted_chunks.append(line)
+
+    return "\n".join(extracted_chunks)[:12000]
 
 
 def evaluate_visa_documents_ai(
     country: str,
     visa_type: str,
-    uploaded_files: List[Dict[str, Any]]
+    uploaded_files: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """
-    Assembles country visa rules, triggers simulated OCR parsing, and queries OpenAI
-    to produce a structured JSON Visa Readiness Report.
+    Loads country rules, retrieves the real uploaded document bytes from Supabase Storage,
+    and sends actual extracted text / vision images to OpenAI for auditing.
     """
-    # 1. Load Rules JSON
     rules = load_country_visa_rules(country)
-    
-    # 2. Run simulated OCR parsing on files
-    ocr_payloads = []
-    for file in uploaded_files:
-        filename = file.get("filename", "document.pdf")
-        doc_type = file.get("document_type", "Other")
-        ocr_text = simulate_document_ocr_text(doc_type, filename)
-        
-        ocr_payloads.append({
-            "id": file.get("id"),
-            "document_type": doc_type,
-            "filename": filename,
-            "ocr_extract": ocr_text
-        })
-        
-    system_prompt = """You are an expert visa officer, academic admissions document analyst, and immigration advisor.
-Your task is to analyze the provided OCR document extracts against country-specific visa, NRI quota, and academic admission rules, and generate a Visa/Admission Readiness Report in strict JSON format.
-You must verify requirements for global student visas, Indian domestic admissions (like NEET scores, board marksheets), and NRI/International admissions (such as DASA, CIWG quotas, sponsor verification, and visa paperwork).
+    ai_client = require_ai_client("AI Visa Document Checker")
+    openai_key = (settings.openai_api_key or os.getenv("OPENAI_API_KEY") or "").strip()
+    is_openai_vision = openai_key.startswith("sk-")
 
-JSON RESPONSE SCHEMA SPECIFICATION:
-Your response must be a single JSON object. Do NOT wrap the JSON inside markdown code blocks (e.g. ```json). Output only the raw JSON.
-The JSON must contain these exact fields:
+    user_content_parts: List[Dict[str, Any]] = []
+    documents_metadata: List[Dict[str, Any]] = []
+    vision_attachments: List[Dict[str, Any]] = []
+
+    for file_info in uploaded_files:
+        filename = file_info.get("filename", "document.pdf")
+        doc_type = file_info.get("document_type", "Other")
+        file_path = file_info.get("file_path") or ""
+        content_type = file_info.get("content_type") or "application/octet-stream"
+        ext = os.path.splitext(filename)[1].lower()
+
+        raw_bytes = download_file_from_supabase(file_path)
+
+        if ext in (".jpg", ".jpeg", ".png"):
+            if not is_openai_vision:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Auditing image documents requires an OpenAI vision-capable key (OPENAI_API_KEY) configured on the server.",
+                )
+            mime = content_type if content_type.startswith("image/") else (
+                "image/png" if ext == ".png" else "image/jpeg"
+            )
+            b64 = base64.b64encode(raw_bytes).decode("ascii")
+            documents_metadata.append({
+                "id": file_info.get("id"),
+                "document_type": doc_type,
+                "filename": filename,
+                "extraction_mode": "vision_image_attached",
+            })
+            vision_attachments.append({
+                "type": "text",
+                "text": f"Attached Image Document — filename: {filename}, category: {doc_type}",
+            })
+            vision_attachments.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:{mime};base64,{b64}", "detail": "high"},
+            })
+        elif ext == ".pdf":
+            pdf_text = _extract_pdf_text_bytes(raw_bytes)
+            if pdf_text:
+                documents_metadata.append({
+                    "id": file_info.get("id"),
+                    "document_type": doc_type,
+                    "filename": filename,
+                    "extracted_text": pdf_text,
+                })
+            elif is_openai_vision:
+                b64 = base64.b64encode(raw_bytes).decode("ascii")
+                documents_metadata.append({
+                    "id": file_info.get("id"),
+                    "document_type": doc_type,
+                    "filename": filename,
+                    "extraction_mode": "pdf_file_attached",
+                })
+                vision_attachments.append({
+                    "type": "file",
+                    "file": {
+                        "filename": filename,
+                        "file_data": f"data:application/pdf;base64,{b64}",
+                    },
+                })
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"No selectable text found in PDF '{filename}'. Upload a text-based PDF or configure OpenAI Vision/File analysis.",
+                )
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file format for '{filename}'. Allowed: PDF, JPG, PNG.",
+            )
+
+    system_prompt = """You are an expert visa officer, academic admissions document analyst, and immigration advisor.
+Analyze ONLY the real uploaded documents and extracted text against the country immigration rules.
+Never fabricate names, balances, dates, or pass/fail status that were not observed in the uploaded documents.
+
+Return a single JSON object (no markdown fences) containing:
 - "readiness_score": integer (0 to 100)
-- "status": string (one of: "Ready", "Needs Improvement", "Critical Issues")
-- "passed_checks": list of strings (rules successfully met)
-- "failed_checks": list of strings (rules failed or omitted)
-- "missing_documents": list of strings (required documents not found in uploads)
-- "warnings": list of strings (cautions, minor issues)
-- "risk_assessment": string (assessment of visa refusal risk)
-- "recommendations": list of strings (practical suggestions)
-- "next_steps": list of strings (actions to take next)
-- "estimated_approval": string (refusal/approval likelihood, e.g. "88%")
-- "document_analyses": list of objects, where each object has:
-  * "document_name": string (the uploaded filename)
+- "status": string ("Ready", "Needs Improvement", or "Critical Issues")
+- "passed_checks": array of strings
+- "failed_checks": array of strings
+- "missing_documents": array of strings
+- "warnings": array of strings
+- "risk_assessment": string
+- "recommendations": array of strings
+- "next_steps": array of strings
+- "estimated_approval": string (e.g. "85%")
+- "document_analyses": array of objects with:
+  * "document_name": string
   * "status": string ("Passed", "Warning", or "Failed")
-  * "issues": list of strings
-  * "suggestions": list of strings
+  * "issues": array of strings
+  * "suggestions": array of strings
   * "confidence_score": float (0.0 to 1.0)
-  * "critical": boolean (true if failure bails the visa application)
+  * "critical": boolean
 """
 
-    prompt = f"""Target Destination: {country}
+    prompt_text = f"""Target Destination: {country}
 Visa Type: {visa_type}
 
 COUNTRY IMMIGRATION RULES:
 {json.dumps(rules, indent=2)}
 
-UPLOADED DOCUMENTS FOR EVALUATION:
-{json.dumps(ocr_payloads, indent=2)}
+UPLOADED DOCUMENTS DATA:
+{json.dumps(documents_metadata, indent=2)}
 """
-
-    if not openai_client:
-        logger.critical("OpenAI client unconfigured in Visa Service.")
-        raise RuntimeError("AI Visa Checker service is unconfigured on the server.")
+    user_content_parts.append({"type": "text", "text": prompt_text})
+    user_content_parts.extend(vision_attachments)
 
     try:
-        logger.info(f"Querying OpenAI ChatGPT for Visa Document Checker report: {country}")
-        response = openai_client.chat.completions.create(
+        logger.info(f"Running real AI visa document analysis for {country}")
+        user_msg_payload: Any = user_content_parts if vision_attachments else prompt_text
+        response = ai_client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": prompt}
+                {"role": "user", "content": user_msg_payload},
             ],
-            temperature=0.3,
+            temperature=0.2,
             max_tokens=3000,
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
         )
         report_str = response.choices[0].message.content
-        if report_str:
-            return json.loads(report_str.strip())
-        raise RuntimeError("Empty response from OpenAI Visa Checker.")
+        if not report_str:
+            raise ValueError("Empty response received from AI Visa Checker.")
+        return parse_ai_json(report_str)
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"OpenAI Visa Check failed: {str(e)}")
-        raise RuntimeError(f"AI Visa Document analysis failed: {str(e)}")
-
-
-def get_fallback_visa_report(country: str, visa_type: str, ocr_payloads: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """
-    Resilient fallback report compiler when OpenAI API is not responding.
-    """
-    logger.info("Compiling simulated fallback report.")
-    
-    # Basic analysis heuristics based on filenames
-    has_passport = False
-    has_bank = False
-    has_loa = False
-    
-    doc_analyses = []
-    passed = ["Upload credentials check"]
-    failed = []
-    missing = []
-    warnings = []
-    
-    for doc in ocr_payloads:
-        filename = doc["filename"].lower()
-        doc_type = doc["document_type"]
-        
-        status = "Passed"
-        issues = []
-        suggs = []
-        is_critical = False
-        
-        if doc_type == "Passport":
-            has_passport = True
-            if "expired" in filename:
-                status = "Failed"
-                issues.append("Passport has expired or is nearing expiration date.")
-                suggs.append("Renew passport immediately before scheduling visa slots.")
-                is_critical = True
-                failed.append("Passport Expiry Check")
-            else:
-                passed.append("Valid Passport Verified")
-                
-        elif doc_type == "Bank Statements":
-            has_bank = True
-            if "low" in filename:
-                status = "Failed"
-                issues.append("Closing balance does not cover living expenses and tuition.")
-                suggs.append("Deposit additional liquid funds in acceptable bank accounts.")
-                is_critical = True
-                failed.append("Financial Capability Proof")
-            elif "short" in filename:
-                status = "Warning"
-                issues.append("Funds holding duration is short (less than required 28 days).")
-                suggs.append("Provide financial tracking audit logs showing source history.")
-                warnings.append("Finance holding duration warning")
-            else:
-                passed.append("Liquid Assets Verified")
-                
-        elif doc_type in ["Letter of Acceptance", "Confirmation of Acceptance for Studies (CAS)"]:
-            has_loa = True
-            if "unapproved" in filename:
-                status = "Failed"
-                issues.append("DLI college verification failed or invalid license.")
-                suggs.append("Verify CAS/LOA reference numbers with institution DSO.")
-                is_critical = True
-                failed.append("Institutional License Verification")
-            else:
-                passed.append("Academic Acceptance Verified")
-                
-        doc_analyses.append({
-            "document_name": doc["filename"],
-            "status": status,
-            "issues": issues,
-            "suggestions": suggs,
-            "confidence_score": 0.95,
-            "critical": is_critical
-        })
-
-    # Find missing required files
-    if not has_passport:
-        missing.append("Passport Scan")
-        failed.append("Missing Passport Check")
-    if not has_bank:
-        missing.append("Bank Statements / Financial proof")
-        failed.append("Missing Financial Statement Check")
-    if not has_loa:
-        missing.append("Letter of Acceptance / CAS")
-        failed.append("Missing Admission Letter Check")
-
-    # Determine Overall Score
-    score = 90
-    overall_status = "Ready"
-    
-    if len(failed) > 0:
-        score = 45
-        overall_status = "Critical Issues"
-    elif len(warnings) > 0 or len(missing) > 0:
-        score = 70
-        overall_status = "Needs Improvement"
-
-    return {
-        "readiness_score": score,
-        "status": overall_status,
-        "passed_checks": passed,
-        "failed_checks": failed,
-        "missing_documents": missing,
-        "warnings": warnings,
-        "risk_assessment": "High risk of refusal if critical parameters (passport validity/finance bounds) are not revised immediately." if score < 60 else "Low refusal risk. File matches standard guidelines.",
-        "recommendations": [
-            "Ensure bank logs show clear liquid source history.",
-            "Verify all files are in high resolution PDF color formats."
-        ],
-        "next_steps": [
-            "Resolve any failed check guidelines listed.",
-            "Schedule document verification zoom call with an Aura Routes AI mentor."
-        ],
-        "estimated_approval": f"{score}%",
-        "document_analyses": doc_analyses
-    }
+        logger.error(f"AI Visa Document analysis failed: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI Visa Document analysis failed: {str(e)}",
+        )

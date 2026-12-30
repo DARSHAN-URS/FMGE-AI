@@ -57,7 +57,10 @@ export async function generateTutorFlashcards(payload: {
     body: JSON.stringify(payload),
   });
 
-  if (!res.ok) return [];
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to generate flashcards");
+  }
   const data = await res.json();
   return (data.flashcards || []).map((c: any, idx: number) => ({
     id: `fc-${idx}`,
@@ -78,7 +81,10 @@ export async function generateTutorQuiz(payload: {
     body: JSON.stringify(payload),
   });
 
-  if (!res.ok) return [];
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || "Failed to generate quiz");
+  }
   const data = await res.json();
   return data.questions || [];
 }

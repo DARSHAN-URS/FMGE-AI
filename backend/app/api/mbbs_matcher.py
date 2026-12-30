@@ -50,6 +50,8 @@ def match_mbbs_universities(
         db.commit()
         db.refresh(db_match)
         return db_match
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"MBBS Abroad matching failed: {str(e)}")
         raise HTTPException(

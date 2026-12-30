@@ -1,6 +1,8 @@
+import os
 import razorpay
 import uuid
 import logging
+from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from datetime import datetime
 
@@ -9,52 +11,48 @@ from ..models import Service, Order, Payment
 
 logger = logging.getLogger(__name__)
 
-# Initialize Razorpay client
-razorpay_client = None
-if settings.openai_api_key: # Just checking settings
-    # We will declare razorpay_key_id and razorpay_key_secret inside settings
-    # For now, let's extract them from os.environ or configs dynamically
-    import os
-    rzp_id = os.getenv("RAZORPAY_KEY_ID") or ""
-    rzp_secret = os.getenv("RAZORPAY_KEY_SECRET") or ""
-    
-    if rzp_id and rzp_secret:
-        try:
-            razorpay_client = razorpay.Client(auth=(rzp_id, rzp_secret))
-            logger.info("Razorpay Client initialized successfully.")
-        except Exception as e:
-            logger.error(f"Failed to initialize Razorpay Client: {str(e)}")
-    else:
-        logger.warning("RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET missing. Running in payment simulation mode.")
 
-def create_order_transaction(db: Session, service: Service, user_id: str = None) -> Order:
+def get_configured_razorpay_client() -> razorpay.Client:
+    """Initializes a real Razorpay Client from settings/env or raises HTTP 503."""
+    rzp_id = (settings.razorpay_key_id or os.getenv("RAZORPAY_KEY_ID") or "").strip()
+    rzp_secret = (settings.razorpay_key_secret or os.getenv("RAZORPAY_KEY_SECRET") or "").strip()
+    if not rzp_id or not rzp_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Razorpay payment gateway is not configured on the server.",
+        )
+    return razorpay.Client(auth=(rzp_id, rzp_secret))
+
+
+def create_order_transaction(db: Session, service: Service, user_id: str) -> Order:
     """
-    Creates an Order in the database and generates a corresponding order in Razorpay.
+    Creates a real Razorpay order and persists the pending Order record in PostgreSQL.
+    Never generates simulated `order_sim_` transactions.
     """
+    client = get_configured_razorpay_client()
     receipt_no = f"rcpt_{uuid.uuid4().hex[:12]}"
     amount_in_rupees = service.price
-    amount_in_paise = int(amount_in_rupees * 100)
-    
-    razorpay_order_id = None
-    
-    if razorpay_client:
-        try:
-            logger.info(f"Creating Razorpay order for service: {service.title} of amount {amount_in_rupees} INR")
-            order_data = {
+    amount_in_paise = int(round(amount_in_rupees * 100))
+
+    try:
+        logger.info(f"Creating Razorpay order for service: {service.title} ({amount_in_rupees} {service.currency})")
+        rzp_order = client.order.create(
+            data={
                 "amount": amount_in_paise,
                 "currency": service.currency,
                 "receipt": receipt_no,
-                "payment_capture": 1
+                "payment_capture": 1,
             }
-            rzp_order = razorpay_client.order.create(data=order_data)
-            razorpay_order_id = rzp_order["id"]
-        except Exception as e:
-            logger.error(f"Razorpay order generation failed: {str(e)}. Falling back to simulation mode.")
-            
-    # Mock fallback if Razorpay client is not configured or errors out
-    if not razorpay_order_id:
-        razorpay_order_id = f"order_sim_{uuid.uuid4().hex[:14]}"
-        logger.info(f"Generated simulated Razorpay Order ID: {razorpay_order_id}")
+        )
+        razorpay_order_id = rzp_order["id"]
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Razorpay order generation failed: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to create payment order with Razorpay: {str(e)}",
+        )
 
     db_order = Order(
         user_id=user_id,
@@ -62,74 +60,44 @@ def create_order_transaction(db: Session, service: Service, user_id: str = None)
         razorpay_order_id=razorpay_order_id,
         amount=amount_in_rupees,
         currency=service.currency,
-        payment_status="pending"
+        payment_status="pending",
     )
-    
     db.add(db_order)
     db.commit()
     db.refresh(db_order)
     return db_order
 
+
 def verify_payment_signature_and_log(
-    db: Session, 
-    order_id: str, 
-    payment_id: str, 
+    db: Session,
+    order_id: str,
+    payment_id: str,
     signature: str,
     billing_name: str,
-    email: str
+    email: str,
 ) -> Payment:
     """
-    Verifies the Razorpay cryptographical signature on the backend.
-    Saves the payment transaction in the DB and marks the order as paid.
+    Cryptographically verifies Razorpay HMAC signature, updates Order, logs Payment, and sends receipt.
     """
-    # Find the corresponding order
     db_order = db.query(Order).filter(Order.razorpay_order_id == order_id).first()
     if not db_order:
         raise ValueError("Matching Order not found in database record logs.")
 
-    is_verified = False
-    import os
-    app_env = os.getenv("APP_ENV", "production").lower()
-    
-    # Standard check for simulation mode
-    if order_id.startswith("order_sim_"):
-        if app_env == "development":
-            logger.info("Bypassing cryptographic check for simulated checkout transaction in development.")
-            is_verified = True
-        else:
-            logger.critical(f"Rejecting simulated transaction ID '{order_id}' in production mode.")
-            raise ValueError("Simulated transactions are disabled in production.")
-    elif razorpay_client:
-        try:
-            rzp_secret = os.getenv("RAZORPAY_KEY_SECRET") or ""
-            params_dict = {
+    client = get_configured_razorpay_client()
+    try:
+        client.utility.verify_payment_signature(
+            {
                 "razorpay_order_id": order_id,
                 "razorpay_payment_id": payment_id,
-                "razorpay_signature": signature
+                "razorpay_signature": signature,
             }
-            # Verify signature using utility
-            razorpay_client.utility.verify_payment_signature(params_dict)
-            is_verified = True
-            logger.info("Razorpay payment signature verified successfully.")
-        except Exception as e:
-            logger.error(f"Razorpay signature check failed: {str(e)}")
-            raise ValueError("Cryptographic payment signature check failed. Transaction invalid.")
-    else:
-        # Fallback approve in dev environment if key is missing
-        if app_env == "development":
-            logger.info("No Razorpay keys set. Approving transaction in simulation sandbox.")
-            is_verified = True
-        else:
-            logger.critical("Razorpay configuration keys missing in production mode. Verification failed.")
-            raise ValueError("Razorpay configurations are missing on server. Cannot verify signature.")
+        )
+    except Exception as e:
+        logger.error(f"Razorpay signature check failed: {str(e)}")
+        raise ValueError("Cryptographic payment signature verification failed. Transaction invalid.")
 
-    if not is_verified:
-        raise ValueError("Invalid transaction signature.")
-
-    # 1. Update Order Status
     db_order.payment_status = "paid"
-    
-    # 2. Log Payment audit record
+
     receipt_no = f"INV_{uuid.uuid4().hex[:10].upper()}"
     db_payment = Payment(
         order_id=db_order.id,
@@ -138,18 +106,17 @@ def verify_payment_signature_and_log(
         amount=db_order.amount,
         payment_method="NetBanking/UPI/Card",
         status="captured",
-        receipt_number=receipt_no
+        receipt_number=receipt_no,
     )
-    
     db.add(db_payment)
     db.commit()
     db.refresh(db_payment)
     db.refresh(db_order)
 
-    # 3. Send HTML Email Invoice using standard SMTP service
-    email_html = generate_payment_confirmation_email_html(db_order, db_payment, billing_name, email)
-    from .email_service import send_email
-    send_email(email, f"Aura Routes AI Payment Receipt - {db_order.service_title}", email_html)
+    if email:
+        email_html = generate_payment_confirmation_email_html(db_order, db_payment, billing_name, email)
+        from .email_service import send_email
+        send_email(email, f"Aura Routes AI Payment Receipt - {db_order.service_title}", email_html)
 
     return db_payment
 
@@ -364,73 +331,8 @@ def seed_initial_services(db: Session):
     logger.info("Database seeding completed.")
 
 def seed_dashboard_defaults(db: Session):
-    """
-    Populates settings, notifications, appointments, and activity logs for guest_user
-    if they do not already exist (Module 7 bootstrap utility).
-    """
-    from ..models import UserSetting, Notification, Appointment, DashboardActivity
-    
-    # 1. User Settings Seed
-    if db.query(UserSetting).filter(UserSetting.user_id == "guest_user").count() == 0:
-        logger.info("Seeding default UserSetting record for guest_user...")
-        settings_rec = UserSetting(
-            user_id="guest_user",
-            email_notifications=True,
-            sms_notifications=False,
-            marketing_emails=False,
-            privacy_profile_public=False,
-            language="English"
-        )
-        db.add(settings_rec)
-
-    # 2. Notifications Seed
-    if db.query(Notification).filter(Notification.user_id == "guest_user").count() == 0:
-        logger.info("Seeding mock Notification records...")
-        notifications_list = [
-            Notification(
-                user_id="guest_user",
-                type="success",
-                title="Premium Access Unlocked",
-                message="Your payment for AI SOP Generator has been verified successfully. Start drafting!",
-                is_read=False
-            ),
-            Notification(
-                user_id="guest_user",
-                type="info",
-                title="Profile Audit Completed",
-                message="Your student profile is currently at 80% completeness. Fill in remaining goals.",
-                is_read=True
-            )
-        ]
-        for notif in notifications_list:
-            db.add(notif)
-
-    # 3. Appointments Seed
-    if db.query(Appointment).filter(Appointment.user_id == "guest_user").count() == 0:
-        logger.info("Seeding mock Appointment records...")
-        from datetime import datetime, timedelta
-        appt = Appointment(
-            user_id="guest_user",
-            consultant_name="Dr. Aris Vane (Senior Study Advisor)",
-            date_time=datetime.utcnow() + timedelta(days=1, hours=2),  # Scheduled for tomorrow
-            meeting_link="https://zoom.us/j/983457193",
-            status="upcoming",
-            notes="Initial profile scoping, study destinations mapping, and scholarship evaluations."
-        )
-        db.add(appt)
-
-    # 4. Activities Seed
-    if db.query(DashboardActivity).filter(DashboardActivity.user_id == "guest_user").count() == 0:
-        logger.info("Seeding mock DashboardActivity records...")
-        activities = [
-            DashboardActivity(user_id="guest_user", activity_type="Payment", description="Purchased AI SOP Generator package (₹999)."),
-            DashboardActivity(user_id="guest_user", activity_type="SOP Draft", description="Generated initial Statement of Purpose draft."),
-        ]
-        for act in activities:
-            db.add(act)
-
-    db.commit()
-    logger.info("Dashboard database defaults seeding completed.")
+    """Deprecated: real user dashboard records are created only for authenticated users."""
+    return None
 
 def seed_universities(db: Session):
     """
@@ -488,87 +390,8 @@ def seed_universities(db: Session):
     logger.info("Universities seeded successfully.")
 
 def seed_applications(db: Session):
-    """
-    Seeds a set of mock university applications, tasks, timelines, and document checklists (Module 9).
-    """
-    from ..models import Application, ApplicationTask, ApplicationDocument, ApplicationTimeline, ApplicationCalendarItem
-    
-    if db.query(Application).count() > 0:
-        return
-        
-    logger.info("Seeding application pipeline records...")
-    
-    # 1. University of Toronto Application
-    uoft = Application(
-        user_id="guest_user",
-        university="University of Toronto",
-        country="Canada",
-        course="M.S. in Computer Science",
-        degree="Master's",
-        intake="Fall 2026",
-        tuition_fee="$38,000 CAD",
-        application_fee="$125 CAD",
-        deadline="2026-01-15",
-        current_status="Shortlisted",
-        priority="High",
-        notes="High ranking. Require GIC account setup and study permit application logs."
-    )
-    db.add(uoft)
-    db.commit() # Commit to get ID
-    db.refresh(uoft)
-    
-    # Add tasks
-    db.add(ApplicationTask(application_id=uoft.id, title="Draft Statement of Purpose", status="completed", due_date="2025-10-10", priority="High", notes="Verify ATS structure."))
-    db.add(ApplicationTask(application_id=uoft.id, title="Request Academic LORs", status="pending", due_date="2025-11-01", priority="Medium", notes="Needs signs from HOD."))
-    db.add(ApplicationTask(application_id=uoft.id, title="Pay application fees", status="pending", due_date="2026-01-14", priority="High"))
-    
-    # Add documents
-    db.add(ApplicationDocument(application_id=uoft.id, document_name="Passport", status="Uploaded", file_path="/static/uploads/passport_scan.pdf"))
-    db.add(ApplicationDocument(application_id=uoft.id, document_name="SOP", status="Uploaded", file_path="/static/uploads/sop_uoft.pdf"))
-    db.add(ApplicationDocument(application_id=uoft.id, document_name="Transcripts", status="Pending"))
-    
-    # Add timeline
-    db.add(ApplicationTimeline(application_id=uoft.id, event_title="Application Created", event_description="Shortlisted course for Fall 2026 intake term."))
-    db.add(ApplicationTimeline(application_id=uoft.id, event_title="SOP Uploaded", event_description="Uploaded AI generated draft."))
-    
-    # Add calendar
-    db.add(ApplicationCalendarItem(application_id=uoft.id, event_title="U of T Application Deadline", event_type="Deadline", event_date="2026-01-15"))
-
-
-    # 2. TUM Application
-    tum = Application(
-        user_id="guest_user",
-        university="TUM (Technical University of Munich)",
-        country="Germany",
-        course="M.S. in Software Engineering",
-        degree="Master's",
-        intake="Fall 2026",
-        tuition_fee="€0 EUR",
-        application_fee="€0 EUR",
-        deadline="2026-05-31",
-        current_status="Interested",
-        priority="Medium",
-        notes="No tuition fee program. Focus on coding challenges."
-    )
-    db.add(tum)
-    db.commit()
-    db.refresh(tum)
-    
-    # Add tasks
-    db.add(ApplicationTask(application_id=tum.id, title="Get transcripts certified", status="pending", due_date="2025-12-15", priority="Medium"))
-    
-    # Add documents
-    db.add(ApplicationDocument(application_id=tum.id, document_name="Passport", status="Uploaded"))
-    db.add(ApplicationDocument(application_id=tum.id, document_name="Resume", status="Pending"))
-    
-    # Add timeline
-    db.add(ApplicationTimeline(application_id=tum.id, event_title="Application Created", event_description="Identified no tuition fees software course."))
-    
-    # Add calendar
-    db.add(ApplicationCalendarItem(application_id=tum.id, event_title="TUM Application Deadline", event_type="Deadline", event_date="2026-05-31"))
-    
-    db.commit()
-    logger.info("Application seeds populated successfully.")
+    """Deprecated: user applications are created explicitly by authenticated users."""
+    return None
 
 def seed_scholarships(db: Session):
     """
@@ -715,17 +538,8 @@ def seed_whatsapp_defaults(db: Session):
                 active=True
             ))
 
-    # 2. User opt-in preferences defaults
-    if db.query(UserNotificationPreference).filter(UserNotificationPreference.user_id == "guest_user").count() == 0:
-        logger.info("Seeding default UserNotificationPreference opt-in categories for guest_user...")
-        db.add(UserNotificationPreference(
-            user_id="guest_user",
-            enable_whatsapp=True,
-            categories=["eligibility", "payments", "sop", "documents", "consultations", "account", "general"]
-        ))
-
     db.commit()
-    logger.info("WhatsApp default configurations seeded successfully.")
+    logger.info("WhatsApp notification templates seeded successfully.")
 
 
 def seed_indian_colleges(db: Session):

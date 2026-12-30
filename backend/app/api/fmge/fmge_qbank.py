@@ -1,196 +1,282 @@
-"""
-FMGE AI — AI Adaptive Question Bank API Router
-===============================================
-Provides dynamic endpoints for 19 FMGE subjects & topics taxonomy,
-MCQ solving stream, answer evaluation, distractor rationale analysis,
-high-yield memory mnemonics, image-based questions (IBQs), and rapid revision.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
+from typing import Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
-import time
+from sqlalchemy.orm import Session
+
+from ...database import get_db
+from ...models_fmge import (
+    FMGEBookmark,
+    FMGEQuestion,
+    FMGEQuestionAttempt,
+    FMGEQuestionReport,
+    FMGESubject,
+    FMGEUserProfile,
+)
+from .fmge_auth import get_fmge_current_user
 
 fmge_qbank_router = APIRouter(prefix="/questions", tags=["FMGE AI Question Bank"])
 
-# ── Schemas ─────────────────────────────────────────────────────────
 
-class AttemptQuestionRequest(BaseModel):
-    user_id: str
+class AttemptRequest(BaseModel):
     question_id: int
-    selected_option: int # 0: A, 1: B, 2: C, 3: D
-    time_taken_seconds: int
-    confidence_level: Optional[str] = "High" # Low, Medium, High
+    selected_option: int
+    time_taken_seconds: int = 0
+    confidence_level: str = "Medium"
+
 
 class BookmarkRequest(BaseModel):
-    user_id: str
     question_id: int
 
-class ReportQuestionRequest(BaseModel):
-    user_id: str
+
+class ReportRequest(BaseModel):
     question_id: int
-    issue_type: str # wrong_answer, typo, broken_image, outdated_guideline
+    issue_type: str
     details: str
 
 
-# ── Taxonomy Endpoint ───────────────────────────────────────────────
-
 @fmge_qbank_router.get("/taxonomy")
-async def get_qbank_taxonomy():
-    """Returns 19 FMGE medical subjects and top revision topics."""
-    taxonomy = [
-        {"id": "general-medicine", "name": "General Medicine", "category": "Clinical", "total_qs": 2850, "high_yield_topics": ["Cardiology (ECG)", "Pulmonology (ABG)", "Nephrology", "Endocrinology", "Neurology"]},
-        {"id": "general-surgery", "name": "General Surgery", "category": "Clinical", "total_qs": 2640, "high_yield_topics": ["GI Surgery", "Urology", "Trauma & ATLS", "Oncosurgery", "Hernias"]},
-        {"id": "obstetrics-gynecology", "name": "Obstetrics & Gynecology (OBG)", "category": "Clinical", "total_qs": 2400, "high_yield_topics": ["Antenatal Care", "High-Risk Pregnancy", "Gynec Oncology", "Contraception"]},
-        {"id": "pharmacology", "name": "Pharmacology", "category": "Para-Clinical", "total_qs": 1850, "high_yield_topics": ["Autonomic Drugs", "CVS Drugs", "Antimicrobials", "CNS Pharmacology"]},
-        {"id": "pathology", "name": "Pathology", "category": "Para-Clinical", "total_qs": 1780, "high_yield_topics": ["General Pathology", "Hematology", "Systemic Pathology", "Neoplasia"]},
-        {"id": "community-medicine", "name": "Community Medicine (PSM)", "category": "Para-Clinical", "total_qs": 1620, "high_yield_topics": ["Epidemiology", "Biostatistics", "National Health Programs", "Immunization"]},
-        {"id": "anatomy", "name": "Anatomy", "category": "Pre-Clinical", "total_qs": 1450, "high_yield_topics": ["Neuroanatomy", "Embryology", "Histology", "Head & Neck"]},
-        {"id": "physiology", "name": "Physiology", "category": "Pre-Clinical", "total_qs": 1320, "high_yield_topics": ["Neurophysiology", "CVS Physiology", "Renal Physiology", "Endocrinology"]},
-        {"id": "biochemistry", "name": "Biochemistry", "category": "Pre-Clinical", "total_qs": 1210, "high_yield_topics": ["Metabolic Pathways", "Genetics & Mol Bio", "Enzymes", "Vitamins"]},
-        {"id": "microbiology", "name": "Microbiology", "category": "Para-Clinical", "total_qs": 1150, "high_yield_topics": ["Bacteriology", "Virology", "Parasitology", "Mycology"]},
-        {"id": "forensic-medicine", "name": "Forensic Medicine (FMT)", "category": "Para-Clinical", "total_qs": 950, "high_yield_topics": ["Thanatology", "Toxicology", "Medical Jurisprudence"]},
-        {"id": "pediatrics", "name": "Pediatrics", "category": "Clinical", "total_qs": 920, "high_yield_topics": ["Neonatology", "Developmental Milestones", "Pediatric Nutrition"]},
-        {"id": "orthopedics", "name": "Orthopedics", "category": "Clinical", "total_qs": 850, "high_yield_topics": ["Fractures & Dislocations", "Bone Tumors", "Spine"]},
-        {"id": "ophthalmology", "name": "Ophthalmology", "category": "Clinical", "total_qs": 820, "high_yield_topics": ["Cataract & Cornea", "Glaucoma & Retina", "Refractive Errors"]},
-        {"id": "ent", "name": "ENT", "category": "Clinical", "total_qs": 800, "high_yield_topics": ["Otology & Hearing Loss", "Sinusitis", "Laryngeal Carcinoma"]},
-        {"id": "dermatology", "name": "Dermatology & STD", "category": "Clinical", "total_qs": 650, "high_yield_topics": ["Papulosquamous Disorders", "Leprosy", "Syphilis & STDs"]},
-        {"id": "psychiatry", "name": "Psychiatry", "category": "Clinical", "total_qs": 620, "high_yield_topics": ["Schizophrenia", "Bipolar & Depression", "Substance Dependence"]},
-        {"id": "radiology", "name": "Radiology", "category": "Clinical", "total_qs": 600, "high_yield_topics": ["X-Ray Sign Interpretations", "CT & MRI Scanning", "Radiation Physics"]},
-        {"id": "anesthesiology", "name": "Anesthesiology", "category": "Clinical", "total_qs": 580, "high_yield_topics": ["General Anesthesia", "Airway Management", "CPR & ACLS"]}
-    ]
-    return {"success": True, "taxonomy": taxonomy}
+def get_qbank_taxonomy(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    subjects = db.query(FMGESubject).order_by(FMGESubject.weightage_qs.desc()).all()
+    user_attempts = (
+        db.query(FMGEQuestionAttempt)
+        .filter(FMGEQuestionAttempt.user_id == current_user.id)
+        .all()
+    )
 
+    by_subject = {}
+    for att in user_attempts:
+        bucket = by_subject.setdefault(att.subject, {"attempted": 0, "correct": 0})
+        bucket["attempted"] += 1
+        if att.is_correct:
+            bucket["correct"] += 1
 
-# ── Question Stream Endpoint ────────────────────────────────────────
+    taxonomy = []
+    for sub in subjects:
+        live_qs = db.query(FMGEQuestion).filter(FMGEQuestion.subject_slug == sub.id).count()
+        stats = by_subject.get(sub.name, {"attempted": 0, "correct": 0})
+        acc = (
+            round((stats["correct"] / stats["attempted"]) * 100.0, 1)
+            if stats["attempted"] > 0
+            else 0.0
+        )
+        taxonomy.append(
+            {
+                "id": sub.id,
+                "slug": sub.id,
+                "name": sub.name,
+                "category": sub.category,
+                "weightage_qs": sub.weightage_qs,
+                "total_qs": live_qs if live_qs > 0 else sub.total_qs,
+                "live_question_count": live_qs,
+                "attempted_qs": stats["attempted"],
+                "accuracy_pct": acc,
+                "high_yield_topics": sub.high_yield_topics or [],
+            }
+        )
+
+    return {"success": True, "subjects": taxonomy}
+
 
 @fmge_qbank_router.get("/list")
-async def get_questions_list(
-    subject: Optional[str] = "general-medicine",
-    difficulty: Optional[str] = "ai-adaptive",
-    question_type: Optional[str] = "all" # clinical_vignette, ibq, sba
+def list_questions(
+    subject: Optional[str] = None,
+    subject_slug: Optional[str] = None,
+    topic: Optional[str] = None,
+    difficulty: Optional[str] = None,
+    is_ibq: Optional[bool] = None,
+    bookmarked_only: Optional[bool] = False,
+    limit: int = 50,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
 ):
-    """Returns adaptive MCQ stream for solver session."""
-    questions = [
-        {
-            "id": 101,
-            "subject": "General Medicine",
-            "topic": "Cardiology",
-            "difficulty": "Hard (NBE Level)",
-            "estimated_time_seconds": 60,
-            "marks": 1,
-            "is_ibq": True,
-            "image_url": "https://images.unsplash.com/photo-1516549655169-df83a0774514?w=800&auto=format&fit=crop&q=80",
-            "question_stem": "A 45-year-old diabetic male presents with acute onset crushing chest pain radiating to his left shoulder for 2 hours. ECG demonstrates ST-segment elevation in leads II, III, and aVF with reciprocal depression in I and aVL. Which coronary vessel is acutely occluded?",
-            "options": [
-                {"id": 0, "text": "Left Anterior Descending Artery (LAD)"},
-                {"id": 1, "text": "Right Coronary Artery (RCA)"},
-                {"id": 2, "text": "Left Circumflex Artery (LCx)"},
-                {"id": 3, "text": "Left Main Coronary Artery (LMCA)"}
-            ],
-            "correct_option": 1
-        },
-        {
-            "id": 102,
-            "subject": "Pharmacology",
-            "topic": "Antimicrobial Chemotherapy",
-            "difficulty": "Medium",
-            "estimated_time_seconds": 45,
-            "marks": 1,
-            "is_ibq": False,
-            "image_url": None,
-            "question_stem": "A 30-year-old pregnant woman at 14 weeks gestation develops acute pyelonephritis. Which of the following antimicrobial agents is safest for empiral treatment in this patient?",
-            "options": [
-                {"id": 0, "text": "Ciprofloxacin (Fluoroquinolone)"},
-                {"id": 1, "text": "Ceftriaxone (3rd Gen Cephalosporin)"},
-                {"id": 2, "text": "Doxycycline (Tetracycline)"},
-                {"id": 3, "text": "Trimethoprim-Sulfamethoxazole"},
-            ],
-            "correct_option": 1
-        },
-        {
-            "id": 103,
-            "subject": "Pathology",
-            "topic": "Lymphoreticular System",
-            "difficulty": "Hard (NBE Level)",
-            "estimated_time_seconds": 50,
-            "marks": 1,
-            "is_ibq": True,
-            "image_url": "https://images.unsplash.com/photo-1576091160399-112ba8d25d1d?w=800&auto=format&fit=crop&q=80",
-            "question_stem": "A 22-year-old male presents with painless cervical lymphadenopathy and B-symptoms (fever, night sweats, weight loss). Lymph node biopsy reveals large binucleated cells with prominent owl-eye nucleoli. What surface immunophenotype is characteristically expressed by these cells?",
-            "options": [
-                {"id": 0, "text": "CD3+ and CD4+"},
-                {"id": 1, "text": "CD15+ and CD30+"},
-                {"id": 2, "text": "CD19+ and CD20+"},
-                {"id": 3, "text": "CD138+ and Kappa Light Chains"}
-            ],
-            "correct_option": 1
-        }
-    ]
-    return {"success": True, "total": len(questions), "questions": questions}
+    query = db.query(FMGEQuestion)
+    slug_filter = subject_slug or (subject.lower() if subject else None)
+    if slug_filter and slug_filter != "all":
+        query = query.filter(
+            (FMGEQuestion.subject_slug == slug_filter) | (FMGEQuestion.subject.ilike(f"%{subject or slug_filter}%"))
+        )
+    if topic:
+        query = query.filter(FMGEQuestion.topic.ilike(f"%{topic}%"))
+    if difficulty and difficulty.lower() != "all":
+        query = query.filter(FMGEQuestion.difficulty == difficulty)
+    if is_ibq is not None:
+        query = query.filter(FMGEQuestion.is_ibq == is_ibq)
 
+    bookmarked_ids = {
+        str(b.item_id)
+        for b in db.query(FMGEBookmark)
+        .filter(FMGEBookmark.user_id == current_user.id, FMGEBookmark.item_type == "question")
+        .all()
+    }
+    questions = query.order_by(FMGEQuestion.id.asc()).limit(max(1, min(limit, 100))).all()
+    if bookmarked_only:
+        questions = [q for q in questions if str(q.id) in bookmarked_ids]
 
-# ── Attempt Evaluation Endpoint ────────────────────────────────────
+    return {
+        "success": True,
+        "questions": [
+            {
+                "id": q.id,
+                "subject": q.subject,
+                "subject_slug": q.subject_slug,
+                "topic": q.topic,
+                "difficulty": q.difficulty,
+                "estimated_time_seconds": q.estimated_time_seconds,
+                "marks": q.marks,
+                "is_ibq": bool(q.is_ibq),
+                "image_url": q.image_url,
+                "question_stem": q.question_stem,
+                "options": q.options,
+                "correct_option": q.correct_option,
+                "explanation": q.explanation,
+                "is_bookmarked": str(q.id) in bookmarked_ids,
+            }
+            for q in questions
+        ],
+        "total": len(questions),
+    }
+
 
 @fmge_qbank_router.post("/attempt")
-async def attempt_question(request: AttemptQuestionRequest):
-    """Evaluates question attempt and returns instant AI explanation & distractor analysis."""
-    # Question 101: RCA is correct (option index 1)
-    correct_option = 1
-    is_correct = (request.selected_option == correct_option)
+def record_question_attempt(
+    payload: AttemptRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    question = db.query(FMGEQuestion).filter(FMGEQuestion.id == payload.question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found.")
+
+    is_correct = payload.selected_option == question.correct_option
+    attempt = FMGEQuestionAttempt(
+        user_id=current_user.id,
+        question_id=question.id,
+        subject=question.subject,
+        topic=question.topic,
+        selected_option=payload.selected_option,
+        correct_option=question.correct_option,
+        is_correct=is_correct,
+        time_taken_seconds=max(0, payload.time_taken_seconds),
+        confidence_level=payload.confidence_level,
+    )
+    db.add(attempt)
+    db.commit()
+
+    sub_attempts = (
+        db.query(FMGEQuestionAttempt)
+        .filter(
+            FMGEQuestionAttempt.user_id == current_user.id,
+            FMGEQuestionAttempt.subject == question.subject,
+        )
+        .all()
+    )
+    sub_correct = sum(1 for a in sub_attempts if a.is_correct)
+    subject_acc = round((sub_correct / len(sub_attempts)) * 100.0, 1) if sub_attempts else 0.0
 
     return {
         "success": True,
+        "question_id": question.id,
+        "selected_option": payload.selected_option,
+        "correct_option": question.correct_option,
         "is_correct": is_correct,
-        "selected_option": request.selected_option,
-        "correct_option": correct_option,
-        "explanation": {
-            "summary": "ST-elevation in inferior leads (II, III, aVF) is the hallmark of Inferior Wall Myocardial Infarction (IWMI). The Right Coronary Artery (RCA) supplies the inferior LV wall in 85-90% of individuals (Right Dominant System).",
-            "distractor_analysis": [
-                {"option": "A. LAD", "status": "Incorrect", "reason": "LAD occlusion causes Anterior Wall MI (ST elevation in V1-V4)."},
-                {"option": "B. RCA", "status": "CORRECT", "reason": "RCA supplies Inferior Wall (II, III, aVF) and SA/AV nodes in most patients."},
-                {"option": "C. LCx", "status": "Incorrect", "reason": "LCx occlusion causes High Lateral Wall MI (ST elevation in I, aVL, V5, V6)."},
-                {"option": "D. LMCA", "status": "Incorrect", "reason": "LMCA occlusion causes massive Antero-lateral MI with diffuse ST depression."}
-            ],
-            "high_yield_mnemonic": "Inferior Wall MI = RCA (II, III, aVF) | Anterior MI = LAD (V1-V4) | Lateral MI = LCx (I, aVL)",
-            "clinical_correlation": "Inferior MIs are frequently associated with bradycardia and AV blocks due to RCA supplying the AV nodal artery. Avoid Nitrates if RV infarction is suspected!",
-            "nmc_guideline_reference": "Harrison's Principles of Internal Medicine (21st Ed, Ch 275)"
-        },
-        "ai_follow_up": [
-            {"type": "similar_mcq", "title": "Attempt RCA vs LCx Dominance Vignette"},
-            {"type": "flashcard", "title": "Revise ECG Signs of RV Infarction"},
-            {"type": "clinical_case", "title": "Solve Acute Coronary Syndrome Patient Case"}
-        ],
-        "user_learning_impact": {
-            "new_subject_accuracy": "84.2%",
-            "speed_vs_average": "12 seconds faster than national average",
-            "mastery_level": "Level 4 (Advanced)"
-        }
+        "explanation": question.explanation,
+        "subject": question.subject,
+        "subject_accuracy_pct": subject_acc,
     }
 
-
-# ── Rapid Revision Endpoint ────────────────────────────────────────
 
 @fmge_qbank_router.get("/rapid-revision")
-async def get_rapid_revision_set(count: int = 50):
-    """Generates 50 or 100 high-yield rapid revision question sets."""
-    return {
-        "success": True,
-        "set_type": f"{count} High-Yield FMGE Rapid Review",
-        "total_questions": count,
-        "focus_area": "High-Yield PYQs & Clinical Triads",
-        "estimated_completion_mins": count * 0.8
-    }
+def get_rapid_revision_pearls(
+    subject: Optional[str] = None,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    query = db.query(FMGEQuestion)
+    if subject and subject.lower() != "all":
+        query = query.filter(
+            (FMGEQuestion.subject_slug == subject.lower()) | (FMGEQuestion.subject.ilike(f"%{subject}%"))
+        )
+    questions = query.order_by(FMGEQuestion.id.asc()).limit(30).all()
+    pearls = []
+    for q in questions:
+        exp = q.explanation if isinstance(q.explanation, dict) else {}
+        pearls.append(
+            {
+                "id": f"pearl-{q.id}",
+                "question_id": q.id,
+                "subject": q.subject,
+                "topic": q.topic,
+                "pearl": exp.get("high_yield_pearl") or exp.get("summary") or q.question_stem[:160],
+                "summary": exp.get("summary") or "",
+                "reference": exp.get("reference") or "NBE FMGE High-Yield Curriculum",
+            }
+        )
+    return {"success": True, "pearls": pearls}
 
-
-# ── Bookmark & Report Endpoints ────────────────────────────────────
 
 @fmge_qbank_router.post("/bookmark")
-async def bookmark_question(request: BookmarkRequest):
-    """Bookmarks a question for revision."""
-    return {"success": True, "message": f"Question #{request.question_id} bookmarked."}
+def toggle_question_bookmark(
+    payload: BookmarkRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    existing = (
+        db.query(FMGEBookmark)
+        .filter(
+            FMGEBookmark.user_id == current_user.id,
+            FMGEBookmark.item_type == "question",
+            FMGEBookmark.item_id == str(payload.question_id),
+        )
+        .first()
+    )
+    if existing:
+        db.delete(existing)
+        db.commit()
+        return {"success": True, "is_bookmarked": False}
+
+    question = db.query(FMGEQuestion).filter(FMGEQuestion.id == payload.question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found.")
+
+    db.add(
+        FMGEBookmark(
+            id=f"bm-{uuid.uuid4().hex[:10]}",
+            user_id=current_user.id,
+            item_id=str(question.id),
+            item_type="question",
+            title=question.question_stem[:160],
+            subject=question.subject,
+        )
+    )
+    db.commit()
+    return {"success": True, "is_bookmarked": True}
 
 
 @fmge_qbank_router.post("/report")
-async def report_question(request: ReportQuestionRequest):
-    """Submits a report for a question issue."""
-    return {"success": True, "message": "Thank you! Report submitted to medical academic faculty."}
+def report_question_issue(
+    payload: ReportRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    question = db.query(FMGEQuestion).filter(FMGEQuestion.id == payload.question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="Question not found.")
+    rep = FMGEQuestionReport(
+        user_id=current_user.id,
+        question_id=question.id,
+        issue_type=payload.issue_type.strip(),
+        details=payload.details.strip(),
+    )
+    db.add(rep)
+    db.commit()
+    db.refresh(rep)
+    return {
+        "success": True,
+        "report_id": rep.id,
+        "message": "Question error report submitted to the academic editorial queue.",
+    }

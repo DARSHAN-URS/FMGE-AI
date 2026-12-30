@@ -1,60 +1,85 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { SidebarLayout } from "@/components/dashboard/SidebarLayout";
-import { Layers, RotateCw, CheckCircle2, Sparkles } from "lucide-react";
+import { Layers, RotateCw, AlertCircle } from "lucide-react";
+import { authenticatedFetch } from "@/lib/api";
 
 export default function RevisionPage() {
-  const [flipped, setFlipped] = useState(false);
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    authenticatedFetch("/api/fmge/study-planner/revision")
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to load revision queue.");
+        setItems(data.revision_items || []);
+      })
+      .catch((err) => setError(err?.message || "Could not load spaced repetition items."))
+      .finally(() => setLoading(false));
+  }, []);
 
   return (
     <SidebarLayout>
       <div className="space-y-8 max-w-4xl">
         <div>
           <span className="text-xs font-bold uppercase tracking-wider text-teal-600 dark:text-teal-400 bg-teal-50 dark:bg-teal-950 px-3 py-1 rounded-full border border-teal-200 dark:border-teal-800">
-            SM-2 Spaced Repetition Engine
+            Missed-Question Spaced Repetition
           </span>
-          <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white mt-2">
-            Revision Center & High-Yield Flashcards
-          </h1>
-          <p className="text-xs text-slate-500">
-            5,000+ medical flashcards for rapid-fire recall of drug side effects, triads, and syndromes.
-          </p>
+          <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white mt-2">Revision Center</h1>
+          <p className="text-xs text-slate-500">Topics surfaced directly from your missed QBank and Mock attempts.</p>
         </div>
 
-        {/* Flashcard Component */}
-        <div
-          onClick={() => setFlipped(!flipped)}
-          className="glass-panel p-10 rounded-3xl border border-teal-200 dark:border-slate-800 shadow-xl cursor-pointer text-center space-y-4 transition-all hover:scale-[1.01] min-h-[260px] flex flex-col justify-center items-center"
-        >
-          {!flipped ? (
-            <div className="space-y-2">
-              <span className="text-xs font-bold uppercase text-teal-600">Flashcard Question • Click to Flip</span>
-              <h3 className="text-xl font-extrabold text-slate-900 dark:text-white">
-                What is the classic triad of Normal Pressure Hydrocephalus (NPH)?
-              </h3>
-              <p className="text-xs text-slate-400">Subject: Neurology / Psychiatry</p>
-            </div>
-          ) : (
-            <div className="space-y-2 animate-fadeIn">
-              <span className="text-xs font-bold uppercase text-emerald-600">Answer & High-Yield Triad</span>
-              <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                "Wet, Wacky, and Wobbly"
-              </h3>
-              <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1">
-                <p>1. Urinary Incontinence (Wet)</p>
-                <p>2. Dementia & Cognitive Decline (Wacky)</p>
-                <p>3. Gait Ataxia & Apraxia (Wobbly)</p>
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-400 pt-4">
-            <RotateCw className="w-3.5 h-3.5" />
-            <span>Click card to flip answer</span>
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
           </div>
-        </div>
+        )}
 
+        {loading ? (
+          <div className="text-xs text-slate-500">Loading revision queue...</div>
+        ) : items.length === 0 ? (
+          <div className="p-6 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs text-slate-500 space-y-2">
+            <div className="flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200">
+              <Layers className="w-4 h-4 text-teal-600" />
+              <span>Revision Queue Clear</span>
+            </div>
+            <p>
+              Questions you answer incorrectly in the QBank automatically appear here for spaced-repetition review.{" "}
+              <Link href="/qbank" className="text-teal-600 font-bold hover:underline">
+                Practice QBank
+              </Link>
+              .
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {items.map((item) => (
+              <div
+                key={item.id}
+                className="glass-panel p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between"
+              >
+                <div>
+                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">{item.topic}</h4>
+                  <p className="text-xs text-slate-500">
+                    {item.subject} • Missed {item.missed_count} time(s)
+                  </p>
+                </div>
+                <Link
+                  href={`/qbank/session?subject=${encodeURIComponent(item.subject.toLowerCase())}`}
+                  className="px-4 py-2 rounded-xl bg-teal-600 text-white text-xs font-bold flex items-center gap-1"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>Revise</span>
+                </Link>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </SidebarLayout>
   );

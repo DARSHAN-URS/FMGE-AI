@@ -2,46 +2,11 @@
 NursePass API Package
 =====================
 Combined router aggregating all NursePass endpoint modules.
-Mounted under prefix /api/nursepass by the main application.
-
-NOTE: Sub-modules are imported using their full module path to avoid
-circular import with the 'nursepass' package name itself.
+Mounted under the root app.
 """
 from fastapi import APIRouter
-import importlib
 
-def _import_router(module_path: str, attr: str = "router"):
-    """Import a router from a module path, handling missing modules gracefully."""
-    try:
-        mod = importlib.import_module(module_path)
-        return getattr(mod, attr)
-    except (ImportError, AttributeError) as e:
-        import logging
-        logging.getLogger(__name__).warning(f"Could not import {module_path}: {e}")
-        return None
-
-# Aggregated NursePass router
-nursepass_router = APIRouter(tags=["NursePass"])
-
-# Import each NursePass sub-router by full module path (avoids circular import)
-_sub_modules = [
-    "app.api.nursepass_core",       # core (renamed to avoid collision)
-    "app.api.nursepass_auth",
-    "app.api.nursepass_dashboard",
-    "app.api.nursepass_mock_engine",
-    "app.api.nursepass_planner",
-    "app.api.nursepass_writing",
-    "app.api.nursepass_tutor",
-    "app.api.nursepass_speaking",
-    "app.api.nursepass_analytics",
-    "app.api.nursepass_certificates",
-    "app.api.nursepass_payments",
-    "app.api.nursepass_notifications",
-    "app.api.nursepass_institution",
-    "app.api.nursepass_admin",
-]
-
-# Direct imports (these use relative paths from api/ parent package)
+from ..nursepass_core import router as _core_router
 from ..nursepass_auth import router as _auth_router
 from ..nursepass_dashboard import router as _dashboard_router
 from ..nursepass_mock_engine import router as _mock_router
@@ -56,7 +21,9 @@ from ..nursepass_notifications import router as _notifications_router
 from ..nursepass_institution import router as _institution_router
 from ..nursepass_admin import router as _admin_router
 
+nursepass_router = APIRouter(tags=["NursePass"])
 
+nursepass_router.include_router(_core_router)
 nursepass_router.include_router(_auth_router)
 nursepass_router.include_router(_dashboard_router)
 nursepass_router.include_router(_mock_router)

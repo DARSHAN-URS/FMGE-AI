@@ -9,7 +9,9 @@ const WORKSPACE_ROUTES = [
   "/dashboard", "/analytics", "/planner", "/clinical-cases",
   "/images", "/bookmarks", "/notes", "/achievements",
   "/institution", "/admin", "/profile", "/revision",
-  "/certificates", "/settings", "/subscription"
+  "/certificates", "/settings", "/subscription", "/qbank",
+  "/mocks", "/ai-tutor", "/notifications", "/portfolio",
+  "/invoices", "/faculty"
 ];
 
 export function Footer() {
@@ -47,7 +49,7 @@ export function Footer() {
               </div>
               <div className="flex items-center gap-1.5 text-xs text-amber-400 bg-amber-950/60 border border-amber-800/80 px-3 py-1.5 rounded-full">
                 <Award className="w-4 h-4 text-amber-400" />
-                <span>89.4% Pass Success Rate</span>
+                <span>19 NBE Subjects Covered</span>
               </div>
             </div>
           </div>

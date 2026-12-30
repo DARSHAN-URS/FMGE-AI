@@ -130,7 +130,7 @@ def get_student_profile(
 
     preferred_country = pref.preferred_countries[0] if (pref and pref.preferred_countries) else ""
     preferred_course = pref.preferred_courses[0] if (pref and pref.preferred_courses) else ""
-    preferred_intake = pref.target_intake if pref else ""
+    preferred_intake = (pref.target_intake or "") if pref else ""
 
     return {
         "full_name": master_profile.full_name or "",
@@ -222,7 +222,7 @@ def update_student_profile(
     pref = master_profile.study_preferences
     preferred_country = pref.preferred_countries[0] if (pref and pref.preferred_countries) else ""
     preferred_course = pref.preferred_courses[0] if (pref and pref.preferred_courses) else ""
-    preferred_intake = pref.target_intake if pref else ""
+    preferred_intake = (pref.target_intake or "") if pref else ""
 
     return {
         "full_name": master_profile.full_name or "",
@@ -333,20 +333,6 @@ def get_appointments_calendar(
     return db.query(Appointment).filter(Appointment.user_id == user_id).order_by(Appointment.date_time).all()
 
 
-@router.get("/api/notifications", response_model=List[NotificationResponse])
-def get_notifications(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Retrieves recent logs for notification updates.
-    """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    user_id = current_user.get("sub")
-    return db.query(Notification).filter(Notification.user_id == user_id).order_by(desc(Notification.created_at)).all()
-
-
 @router.put("/api/notifications/read/{notif_id}", response_model=NotificationResponse)
 def mark_notification_as_read(
     notif_id: str,
@@ -372,87 +358,3 @@ def mark_notification_as_read(
     db.commit()
     db.refresh(notif)
     return notif
-
-
-@router.delete("/api/notifications/{notif_id}")
-def delete_notification(
-    notif_id: str,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Deletes the notification record from the DB logs.
-    """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    user_id = current_user.get("sub")
-    notif = db.query(Notification).filter(
-        Notification.id == notif_id,
-        Notification.user_id == user_id
-    ).first()
-    if not notif:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Notification not found."
-        )
-    db.delete(notif)
-    db.commit()
-    return {"message": "Notification deleted successfully."}
-
-
-@router.get("/api/settings", response_model=UserSettingResponse)
-def get_user_settings(
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Retrieves notification settings.
-    """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    user_id = current_user.get("sub")
-
-    setting = db.query(UserSetting).filter(UserSetting.user_id == user_id).first()
-    if not setting:
-        # Create and return default setting
-        setting = UserSetting(
-            user_id=user_id,
-            email_notifications=True,
-            sms_notifications=False,
-            marketing_emails=False,
-            privacy_profile_public=False,
-            language="English"
-        )
-        db.add(setting)
-        db.commit()
-        db.refresh(setting)
-    return setting
-
-
-@router.put("/api/settings", response_model=UserSettingResponse)
-def update_user_settings(
-    payload: UserSettingUpdate,
-    db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
-):
-    """
-    Updates notification settings in the DB.
-    """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    user_id = current_user.get("sub")
-
-    setting = db.query(UserSetting).filter(UserSetting.user_id == user_id).first()
-    if not setting:
-        setting = UserSetting(user_id=user_id)
-        db.add(setting)
-
-    setting.email_notifications = payload.email_notifications
-    setting.sms_notifications = payload.sms_notifications
-    setting.marketing_emails = payload.marketing_emails
-    setting.privacy_profile_public = payload.privacy_profile_public
-    setting.language = payload.language
-
-    db.commit()
-    db.refresh(setting)
-    return setting

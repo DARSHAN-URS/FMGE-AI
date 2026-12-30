@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import or_, desc
 from typing import List, Optional, Dict, Any
 from ..database import SessionLocal
-from ..auth import get_current_user
+from ..auth import get_current_user, get_optional_user, require_role, require_user_id
 from ..models import KCCategory, KCArticle, KCBookmark, KCReadingHistory, KCArticleLike, KCAIGeneratedDraft
 from ..services.knowledge_service import generate_article_with_ai, ask_ai_about_article, get_personalized_articles
 
@@ -68,7 +68,7 @@ def get_articles(
     }
 
 @router.get("/article/{slug}")
-def get_article_detail(slug: str, user: Optional[dict] = Depends(get_current_user), db: Session = Depends(get_db)):
+def get_article_detail(slug: str, user: Optional[dict] = Depends(get_optional_user), db: Session = Depends(get_db)):
     """Get single article by slug. Increments view count."""
     article = db.query(KCArticle).filter(KCArticle.slug == slug, KCArticle.is_published == True, KCArticle.is_active == True).first()
     if not article:
@@ -79,11 +79,14 @@ def get_article_detail(slug: str, user: Optional[dict] = Depends(get_current_use
     db.commit()
     db.refresh(article)
     
+    # Resolve category slug for frontend routing
+    cat = db.query(KCCategory).filter(KCCategory.id == article.category_id).first()
+
     # Check if liked and bookmarked if user is authenticated
     is_bookmarked = False
     is_liked = False
     
-    if user and user.get("sub") != "guest_user":
+    if user and user.get("sub") not in (None, "guest_user", "demo_user"):
         user_id = user["sub"]
         bk = db.query(KCBookmark).filter(KCBookmark.user_id == user_id, KCBookmark.article_id == article.id).first()
         is_bookmarked = bk is not None
@@ -93,6 +96,7 @@ def get_article_detail(slug: str, user: Optional[dict] = Depends(get_current_use
         
     return {
         "article": article,
+        "category_slug": cat.slug if cat else None,
         "is_bookmarked": is_bookmarked,
         "is_liked": is_liked
     }
@@ -194,10 +198,7 @@ def toggle_like(payload: Dict[str, Any], user: dict = Depends(get_current_user),
 @router.post("/history")
 def update_reading_history(payload: Dict[str, Any], user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     """Save progress for currently reading article."""
-    if not user or user.get("sub") == "guest_user":
-        return {"status": "ignored", "detail": "guest_user"}
-        
-    user_id = user["sub"]
+    user_id = require_user_id(user)
     article_id = payload.get("article_id")
     progress = payload.get("progress_percent", 0)
     
@@ -250,8 +251,7 @@ def get_reading_history(user: dict = Depends(get_current_user), db: Session = De
 @router.post("/ask-ai")
 def ask_ai_article(payload: Dict[str, Any], user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
     """Ask Aura AI about a specific article."""
-    if not user or user.get("sub") == "guest_user":
-        raise HTTPException(status_code=401, detail="Authentication required to query Aura AI")
+    require_user_id(user)
         
     article_id = payload.get("article_id")
     question = payload.get("question", "")
@@ -274,12 +274,8 @@ def ask_ai_article(payload: Dict[str, Any], user: dict = Depends(get_current_use
     return {"answer": answer}
 
 @router.post("/article/generate")
-def generate_article(payload: Dict[str, Any], user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
+def generate_article(payload: Dict[str, Any], user: dict = Depends(require_role(["admin", "superadmin"])), db: Session = Depends(get_db)):
     """Admin-only: Generate country/visa/scholarship guide with AI and store as draft."""
-    # Since there is no formal admin flag in base auth setup, we check if the user is authenticated (not guest).
-    if not user or user.get("sub") == "guest_user":
-        raise HTTPException(status_code=401, detail="Admin permissions required")
-        
     topic = payload.get("topic")
     category_slug = payload.get("category_slug")
     country = payload.get("country")
@@ -287,11 +283,7 @@ def generate_article(payload: Dict[str, Any], user: dict = Depends(get_current_u
     if not topic or not category_slug:
         raise HTTPException(status_code=400, detail="topic and category_slug are required")
         
-    result = generate_article_with_ai(topic=topic, category_slug=category_slug, country=country, db=db)
-    if "error" in result:
-        raise HTTPException(status_code=500, detail=result["error"])
-        
-    return result
+    return generate_article_with_ai(topic=topic, category_slug=category_slug, country=country, db=db)
 
 @router.get("/learn/featured")
 def get_featured_articles(db: Session = Depends(get_db)):
@@ -307,30 +299,25 @@ def get_featured_articles(db: Session = Depends(get_db)):
     }
 
 @router.get("/learn/personalized")
-def get_personalized(user: dict = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Get personalized article recommendations."""
-    # Default tags/preferences or fallback to user settings
+def get_personalized(user: Optional[dict] = Depends(get_optional_user), db: Session = Depends(get_db)):
+    """Get personalized article recommendations based on user profile when signed in."""
     preferred_country = None
     preferred_course = None
+    user_id = user.get("sub") if user else None
     
-    # We can attempt to pull from UserSetting or EligibilityRequest if available
-    user_id = user.get("sub") if user else "guest_user"
-    
-    # Let's import inside to avoid circular reference or issues if not present
     from ..models import UserSetting, EligibilityRequest
     
-    if user_id != "guest_user":
+    if user_id and user_id not in ("guest_user", "demo_user"):
         settings_rec = db.query(UserSetting).filter(UserSetting.user_id == user_id).first()
         if settings_rec:
-            # Check what properties exist on UserSetting. We can try to safe check.
             preferred_country = getattr(settings_rec, "preferred_country", None)
             preferred_course = getattr(settings_rec, "preferred_course", None)
             
-        if not preferred_country:
+        if not preferred_country and user.get("email"):
             elig = db.query(EligibilityRequest).filter(EligibilityRequest.email == user.get("email")).order_by(desc(EligibilityRequest.created_at)).first()
             if elig:
                 preferred_country = elig.preferred_country
                 preferred_course = elig.preferred_course
                 
-    recs = get_personalized_articles(user_id=user_id, preferred_country=preferred_country, preferred_course=preferred_course, db=db)
+    recs = get_personalized_articles(user_id=user_id or "", preferred_country=preferred_country, preferred_course=preferred_course, db=db)
     return recs

@@ -1,0 +1,30 @@
+{
+  "country": "Dubai",
+  "required_documents": [
+    "Passport",
+    "University Admission Letter",
+    "Tuition Fee Receipt",
+    "Financial Support Proof",
+    "Passport Photos"
+  ],
+  "optional_documents": [
+    "Language Test",
+    "Health Insurance",
+    "Accommodation Booking"
+  ],
+  "validation_rules": {
+    "Passport": "Passport must have at least 6 months validity from intended arrival date in the UAE and clear blank pages.",
+    "University Admission Letter": "Official offer/admission confirmation from a UAE KHDA/MOHESR-licensed Dubai institution showing intake and programme duration.",
+    "Tuition Fee Receipt": "Receipt showing required initial tuition and student visa sponsorship deposit paid to the university or sponsor.",
+    "Financial Support Proof": "Bank statement or sponsor undertaking demonstrating liquid funds covering remaining tuition and UAE living expenses.",
+    "Passport Photos": "Recent high-resolution color passport photographs against a plain white background meeting ICP/GDRFA standards."
+  },
+  "critical_rules": [
+    "Passport expiry date must be strictly >= 6 months in the future",
+    "Institution must sponsor or facilitate UAE student residence visa / entry permit",
+    "Financial sponsor documents and bank balances must be verifiable and liquid"
+  ],
+  "ai_instructions": "Verify that the Dubai university admission offer aligns with student residence visa sponsorship requirements, ensure passport validity exceeds 6 months, confirm tuition deposit receipt, and check sponsor financial statements for sufficient UAE living coverage.",
+  "pass_examples": "Valid passport expiring after 12+ months, unconditional Dubai campus offer letter, paid visa/tuition deposit receipt, liquid bank balance.",
+  "fail_examples": "Passport expiring within 6 months, unverified or uncredited deposit receipt, expired bank statement."
+}

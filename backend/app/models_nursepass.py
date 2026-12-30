@@ -160,6 +160,7 @@ class NursePassUserProfile(Base):
     daily_study_goal_mins = Column(Integer, default=60)
     avatar_url = Column(Text, nullable=True)
     onboarding_completed = Column(Boolean, default=False)
+    is_suspended = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

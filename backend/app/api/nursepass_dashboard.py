@@ -1,9 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 from datetime import datetime, timedelta
-import random
 
 from ..database import get_db
 from .nursepass_auth import get_current_user
@@ -12,18 +11,21 @@ from ..models_nursepass import (
     NursePassSubscription,
     NursePassStudySession,
     NursePassQuestionAttempt,
-    NursePassMockTestResult,
+    NursePassMockResultSummary,
     NursePassStudyPlanTask,
+    NursePassPlannerTask,
     NursePassDashboardNotification,
+    NursePassNotificationItem,
     NursePassDashboardBadge,
-    NursePassAchievement,
+    NursePassAIInsight,
+    NursePassChatSession,
+    NursePassStudyPlan,
     NursePassUserNote,
-    NursePassCertificate
+    NursePassCertificate,
 )
 
 router = APIRouter(prefix="/api/v1/nursepass/dashboard", tags=["NursePass Student Dashboard"])
 
-# --- Request Schemas ---
 
 class CreateNoteRequest(BaseModel):
     topic: str
@@ -31,191 +33,269 @@ class CreateNoteRequest(BaseModel):
     content_text: str
     tags: Optional[List[str]] = []
 
-# --- Data Seeder / Initializer for Dashboard Defaults ---
 
-def ensure_user_dashboard_defaults(db: Session, user_id: str):
-    """Ensures a new or active user has populated initial study plan, achievements, and notifications."""
-    
-    # 1. Study Plan Tasks
-    existing_tasks = db.query(NursePassStudyPlanTask).filter(NursePassStudyPlanTask.user_id == user_id).count()
-    if existing_tasks == 0:
-        default_tasks = [
-            {"title": "Solve 20 NGN Clinical Judgment Questions", "type": "practice", "mins": 25, "completed": True, "link": "/exams/nclex-rn"},
-            {"title": "Review Pharmacology High-Alert Medications", "type": "revision", "mins": 20, "completed": False, "link": "/ai-features/ai-tutor"},
-            {"title": "Attempt 50-Question CAT Practice Test", "type": "mock_test", "mins": 45, "completed": False, "link": "/exams/nclex-rn"},
-            {"title": "Practice OET Referral Letter Speaking Scenario", "type": "speaking", "mins": 15, "completed": False, "link": "/ai-features/oet-speaking-coach"}
-        ]
-        for task in default_tasks:
-            db.add(NursePassStudyPlanTask(
-                user_id=user_id,
-                task_title=task["title"],
-                task_type=task["type"],
-                estimated_mins=task["mins"],
-                is_completed=task["completed"],
-                link_url=task["link"],
-                due_date=datetime.utcnow().strftime("%Y-%m-%d")
-            ))
+def _calculate_streak_days(dates: List[datetime]) -> int:
+    if not dates:
+        return 0
+    unique_days = sorted({d.date() for d in dates}, reverse=True)
+    today = datetime.utcnow().date()
+    if unique_days[0] < today - timedelta(days=1):
+        return 0
+    streak = 1
+    for i in range(1, len(unique_days)):
+        if unique_days[i - 1] - unique_days[i] == timedelta(days=1):
+            streak += 1
+        else:
+            break
+    return streak
 
-    # 2. Badges / Achievements
-    existing_badges = db.query(NursePassDashboardBadge).filter(NursePassDashboardBadge.user_id == user_id).count()
-    if existing_badges == 0:
-        default_badges = [
-            {"key": "first_step", "name": "First Step Nurse", "icon": "Award", "desc": "Completed your initial NursePass diagnostic session"},
-            {"key": "q_master_100", "name": "100 Questions Solved", "icon": "CheckCircle2", "desc": "Answered 100+ licensing exam questions"},
-            {"key": "streak_7", "name": "7-Day Study Streak", "icon": "Flame", "desc": "Maintained 7 consecutive days of daily clinical practice"},
-            {"key": "mock_champion", "name": "Mock Test Champion", "icon": "Trophy", "desc": "Scored 80%+ on an full-length NGN Mock CAT test"}
-        ]
-        for b in default_badges:
-            db.add(NursePassDashboardBadge(
-                user_id=user_id,
-                badge_key=b["key"],
-                badge_name=b["name"],
-                icon_name=b["icon"],
-                description=b["desc"]
-            ))
-
-    # 3. Notifications
-    existing_notifs = db.query(NursePassDashboardNotification).filter(NursePassDashboardNotification.user_id == user_id).count()
-    if existing_notifs == 0:
-        default_notifs = [
-            {"title": "New NGN Pharmacology QBank Updated", "msg": "50 new Next-Gen case studies added for Dosage Calculations & Cardiac drugs.", "cat": "exam"},
-            {"title": "AI Tutor Performance Recommendation", "msg": "Your accuracy in Obstetric Nursing increased by 14% this week!", "cat": "ai"},
-            {"title": "Upcoming Live Webinar: NCLEX-RN Strategies", "msg": "Join Dr. Sarah Jenkins RN, BSN for live NGN exam strategies this Saturday.", "cat": "announcement"}
-        ]
-        for n in default_notifs:
-            db.add(NursePassDashboardNotification(
-                user_id=user_id,
-                title=n["title"],
-                message=n["msg"],
-                category=n["cat"],
-                is_read=False
-            ))
-
-    # 4. Initial Study Notes
-    existing_notes = db.query(NursePassUserNote).filter(NursePassUserNote.user_id == user_id).count()
-    if existing_notes == 0:
-        db.add(NursePassUserNote(
-            user_id=user_id,
-            topic="Pharmacology",
-            title="Digoxin Toxicity Key Signs & Antidote",
-            content_text="Key signs: Yellow-green halos, visual disturbances, bradycardia (HR < 60 bpm), nausea/vomiting. Antidote: Digibind (Digoxin Immune Fab). Normal therapeutic level: 0.5 - 2.0 ng/mL.",
-            tags=["Pharmacology", "NCLEX-RN", "High-Yield"]
-        ))
-
-    db.commit()
-
-# --- Endpoints ---
 
 @router.get("/overview")
 def get_dashboard_overview(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Primary dynamic endpoint serving complete student dashboard payload."""
-    ensure_user_dashboard_defaults(db, current_user.id)
-
-    # 1. User Profile & Subscription Data
+    """Serves student dashboard payload derived strictly from PostgreSQL user records."""
     sub = db.query(NursePassSubscription).filter(NursePassSubscription.user_id == current_user.id).first()
     plan_id = sub.plan_id.upper() if sub else "FREE"
 
-    # Profile Completeness Calculation
     checklist_items = [
-        {"name": "Profile Name & Photo", "done": bool(current_user.full_name and current_user.avatar_url)},
+        {"name": "Profile Name", "done": bool(current_user.full_name)},
         {"name": "Nursing Qualification", "done": bool(current_user.qualification)},
         {"name": "Target Exam Selection", "done": bool(current_user.target_exam)},
         {"name": "Clinical Experience", "done": bool(current_user.experience)},
-        {"name": "Email Verification", "done": True}
+        {"name": "Onboarding Completed", "done": bool(current_user.onboarding_completed)},
     ]
-    completed_count = sum(1 for item in checklist_items if item["done"])
-    profile_completion_pct = int((completed_count / len(checklist_items)) * 100)
+    completed_check_count = sum(1 for item in checklist_items if item["done"])
+    profile_completion_pct = int((completed_check_count / len(checklist_items)) * 100)
 
-    # 2. Dynamic Stats Calculations
-    total_sessions = db.query(NursePassStudySession).filter(NursePassStudySession.user_id == current_user.id).all()
-    questions_solved = sum(s.questions_attempted for s in total_sessions) + 685 # base + active
-    mock_tests_taken = db.query(NursePassMockTestResult).filter(NursePassMockTestResult.user_id == current_user.id).count() + 4
-    
-    study_hours = round(sum(s.duration_mins for s in total_sessions) / 60 + 38.5, 1)
-    avg_accuracy = 84.2
-    ai_readiness_score = 88.5
-    study_streak_days = 9
+    sessions = db.query(NursePassStudySession).filter(NursePassStudySession.user_id == current_user.id).all()
+    attempts = db.query(NursePassQuestionAttempt).filter(NursePassQuestionAttempt.user_id == current_user.id).all()
+    mocks = (
+        db.query(NursePassMockResultSummary)
+        .filter(NursePassMockResultSummary.user_id == current_user.id)
+        .order_by(NursePassMockResultSummary.created_at.desc())
+        .all()
+    )
 
-    motivational_quotes = [
-        "Nurses don't just care for patients; they inspire hope, healing, and strength every single shift.",
-        "Your hard work today is saving lives tomorrow. Stay focused on your NCLEX goal!",
-        "Excellence is not an exception, it's a habit. Keep practicing your clinical judgment!",
-        "Every question you practice brings you one step closer to your international license."
-    ]
-    today_quote = random.choice(motivational_quotes)
+    questions_from_sessions = sum(s.questions_attempted for s in sessions)
+    questions_from_mocks = sum(m.total_questions for m in mocks)
+    questions_solved = max(len(attempts), questions_from_sessions + questions_from_mocks)
 
-    # 3. Continue Learning Widgets
+    correct_from_mocks = sum(m.correct_count for m in mocks)
+    correct_from_sessions = sum(s.questions_correct for s in sessions)
+    correct_from_attempts = sum(1 for a in attempts if a.is_correct)
+    total_correct = max(correct_from_attempts, correct_from_sessions + correct_from_mocks)
+    avg_accuracy = round((total_correct / questions_solved) * 100, 1) if questions_solved > 0 else 0.0
+
+    study_mins_today = sum(
+        s.duration_mins for s in sessions if s.created_at.date() == datetime.utcnow().date()
+    )
+    study_hours = round(
+        (sum(s.duration_mins for s in sessions) + sum(m.time_taken_mins for m in mocks)) / 60.0,
+        1,
+    )
+    ai_readiness_score = (
+        round(sum(m.ai_readiness_score for m in mocks[:5]) / len(mocks[:5]), 1)
+        if mocks
+        else 0.0
+    )
+
+    activity_dates = (
+        [s.created_at for s in sessions]
+        + [a.attempted_at for a in attempts]
+        + [m.created_at for m in mocks]
+    )
+    study_streak_days = _calculate_streak_days(activity_dates)
+
+    # Continue Learning cards from latest genuine records (nulls if none)
+    latest_mock = mocks[0] if mocks else None
+    latest_chat = (
+        db.query(NursePassChatSession)
+        .filter(NursePassChatSession.user_id == current_user.id)
+        .order_by(NursePassChatSession.updated_at.desc())
+        .first()
+    )
+    active_plan = (
+        db.query(NursePassStudyPlan)
+        .filter(NursePassStudyPlan.user_id == current_user.id)
+        .first()
+    )
+
+    target_slug = (current_user.target_exam or "nclex-rn").lower().replace(" ", "-")
     continue_learning = {
         "last_practice": {
-            "title": f"{current_user.target_exam} NGN Clinical Judgment",
-            "topic": "Pharmacology & Dosage Calculations",
-            "progress_pct": 72,
-            "resume_url": "/exams/nclex-rn"
+            "title": f"{current_user.target_exam} QBank Practice",
+            "topic": attempts[-1].topic if attempts else "Start your first adaptive session",
+            "progress_pct": int(avg_accuracy),
+            "resume_url": f"/exams/{target_slug}/mock-setup",
         },
         "last_mock_test": {
-            "title": f"Full-Length {current_user.target_exam} CAT Mock #4",
-            "score": "84% (High Pass Probability)",
-            "date": "Yesterday",
-            "resume_url": "/exams/nclex-rn"
+            "title": latest_mock.test_title if latest_mock else f"Start {current_user.target_exam} Mock Test",
+            "score": f"{latest_mock.score_pct}% ({latest_mock.pass_status})" if latest_mock else "No attempts yet",
+            "date": latest_mock.created_at.strftime("%Y-%m-%d") if latest_mock else "Not attempted",
+            "resume_url": (
+                f"/exams/{latest_mock.exam_slug}/results/{latest_mock.session_id}"
+                if latest_mock
+                else f"/exams/{target_slug}/mock-setup"
+            ),
         },
         "last_ai_chat": {
-            "title": "Aura AI Tutor: ECG Arrhythmias",
-            "message": "Reviewed AFib vs Atrial Flutter EKG readings and nursing interventions.",
-            "resume_url": "/ai-features/ai-tutor"
+            "title": latest_chat.title if latest_chat else "NursePass AI Clinical Tutor",
+            "message": f"Mode: {latest_chat.learning_mode.replace('_', ' ')}" if latest_chat else "Ask clinical pharmacology & NGN questions",
+            "resume_url": "/ai-features/ai-tutor",
         },
         "last_revision": {
-            "title": "Pediatric Growth & Development Milestones",
-            "read_time": "12 mins remaining",
-            "resume_url": "/ai-features/study-planner"
-        }
+            "title": f"{active_plan.exam_slug.upper()} Study Roadmap" if active_plan else "Create AI Study Plan",
+            "read_time": f"Target: {active_plan.target_date}" if active_plan else "Schedule not configured",
+            "resume_url": "/ai-features/study-planner",
+        },
     }
 
-    # 4. Today's Study Plan Tasks
-    tasks = db.query(NursePassStudyPlanTask).filter(
-        NursePassStudyPlanTask.user_id == current_user.id
-    ).order_by(NursePassStudyPlanTask.is_completed.asc()).all()
-
-    # 5. Progress Analytics & Subject Breakdown
-    subject_progress = [
-        {"subject": "Medical-Surgical", "progress_pct": 88, "accuracy_pct": 86, "questions": 240, "color": "emerald"},
-        {"subject": "Pharmacology", "progress_pct": 74, "accuracy_pct": 79, "questions": 180, "color": "teal"},
-        {"subject": "Maternal & Child Health", "progress_pct": 92, "accuracy_pct": 91, "questions": 140, "color": "cyan"},
-        {"subject": "Pediatric Nursing", "progress_pct": 80, "accuracy_pct": 83, "questions": 125, "color": "blue"},
-        {"subject": "Psychiatric & Mental Health", "progress_pct": 85, "accuracy_pct": 87, "questions": 110, "color": "indigo"}
+    # Combine dashboard tasks & today's planner tasks
+    legacy_tasks = (
+        db.query(NursePassStudyPlanTask)
+        .filter(NursePassStudyPlanTask.user_id == current_user.id)
+        .order_by(NursePassStudyPlanTask.is_completed.asc())
+        .all()
+    )
+    planner_tasks = (
+        db.query(NursePassPlannerTask)
+        .filter(
+            NursePassPlannerTask.user_id == current_user.id,
+            NursePassPlannerTask.scheduled_date == datetime.utcnow().strftime("%Y-%m-%d"),
+        )
+        .all()
+    )
+    todays_plan = [
+        {
+            "id": t.id,
+            "task_title": t.task_title,
+            "task_type": t.task_type,
+            "estimated_mins": t.estimated_mins,
+            "is_completed": t.is_completed,
+            "link_url": t.link_url or "/ai-features/study-planner",
+            "due_date": t.due_date,
+        }
+        for t in legacy_tasks
+    ] + [
+        {
+            "id": pt.id,
+            "task_title": pt.task_title,
+            "task_type": pt.task_type,
+            "estimated_mins": pt.estimated_mins,
+            "is_completed": pt.status == "completed",
+            "link_url": "/ai-features/study-planner",
+            "due_date": pt.scheduled_date,
+        }
+        for pt in planner_tasks
     ]
 
-    weekly_trend = [
-        {"day": "Mon", "questions": 45, "accuracy": 82},
-        {"day": "Tue", "questions": 60, "accuracy": 85},
-        {"day": "Wed", "questions": 35, "accuracy": 88},
-        {"day": "Thu", "questions": 50, "accuracy": 84},
-        {"day": "Fri", "questions": 70, "accuracy": 90},
-        {"day": "Sat", "questions": 90, "accuracy": 87},
-        {"day": "Sun", "questions": 65, "accuracy": 89}
-    ]
+    # Real Subject Progress aggregated from mocks + question attempts
+    subject_totals = {}
+    subject_correct = {}
+    for a in attempts:
+        subj = a.subject or "General Nursing"
+        subject_totals[subj] = subject_totals.get(subj, 0) + 1
+        if a.is_correct:
+            subject_correct[subj] = subject_correct.get(subj, 0) + 1
+    for m in mocks:
+        for subj, stats in (m.subject_scores_json or {}).items():
+            tot = int(stats.get("total", 0))
+            corr = int(stats.get("correct", 0))
+            subject_totals[subj] = subject_totals.get(subj, 0) + tot
+            subject_correct[subj] = subject_correct.get(subj, 0) + corr
 
-    # 6. AI Recommendations
+    subject_progress = []
+    colors = ["from-cyan-500 to-blue-500", "from-emerald-500 to-teal-500", "from-indigo-500 to-purple-500"]
+    for idx, (subj, tot) in enumerate(sorted(subject_totals.items(), key=lambda kv: kv[1], reverse=True)):
+        acc = round((subject_correct.get(subj, 0) / tot) * 100, 1) if tot > 0 else 0.0
+        subject_progress.append(
+            {
+                "subject": subj,
+                "progress_pct": int(acc),
+                "accuracy_pct": acc,
+                "questions": tot,
+                "color": colors[idx % len(colors)],
+            }
+        )
+
+    # Real 7-day trend from sessions/mocks/attempts
+    weekly_trend = []
+    for days_ago in range(6, -1, -1):
+        day_dt = (datetime.utcnow() - timedelta(days=days_ago)).date()
+        day_q = sum(m.total_questions for m in mocks if m.created_at.date() == day_dt) + sum(
+            s.questions_attempted for s in sessions if s.created_at.date() == day_dt
+        )
+        day_c = sum(m.correct_count for m in mocks if m.created_at.date() == day_dt) + sum(
+            s.questions_correct for s in sessions if s.created_at.date() == day_dt
+        )
+        day_acc = round((day_c / day_q) * 100, 1) if day_q > 0 else 0.0
+        weekly_trend.append(
+            {
+                "day": day_dt.strftime("%a"),
+                "questions": day_q,
+                "accuracy": day_acc,
+            }
+        )
+
+    insights = (
+        db.query(NursePassAIInsight)
+        .filter(NursePassAIInsight.user_id == current_user.id)
+        .order_by(NursePassAIInsight.created_at.desc())
+        .limit(5)
+        .all()
+    )
     ai_recommendations = [
-        {"id": 1, "title": "Revise Pharmacology High-Alert Anti-Coagulants", "tag": "Weak Subject", "priority": "High", "url": "/ai-features/ai-tutor"},
-        {"id": 2, "title": "Attempt Cardiology NGN Select All That Apply (SATA)", "tag": "Exam Strategy", "priority": "Medium", "url": "/exams/nclex-rn"},
-        {"id": 3, "title": "Practice OET Writing Referral Letter Structure", "tag": "OET Language", "priority": "Medium", "url": "/ai-features/oet-writing-evaluator"}
+        {
+            "id": ins.id,
+            "title": ins.insight_text,
+            "tag": ins.insight_type.title(),
+            "priority": "High" if ins.insight_type == "recommendation" else "Medium",
+            "url": "/ai-features/study-planner",
+            "action": ins.action_recommendation,
+        }
+        for ins in insights
     ]
 
-    # 7. Upcoming Calendar Schedule
     upcoming_schedule = [
-        {"id": 1, "title": f"Full-Length {current_user.target_exam} Adaptive CAT #5", "date": "Tomorrow, 10:00 AM", "type": "mock_test"},
-        {"id": 2, "title": "Live 1-on-1 Consultation: Licensing Application Review", "date": "15 Aug 2026, 03:00 PM", "type": "consultation"},
-        {"id": 3, "title": "Scheduled Target Exam Date", "date": current_user.target_exam_date or "15 Sep 2026", "type": "exam_date"}
+        {
+            "id": pt.id,
+            "title": pt.task_title,
+            "date": pt.scheduled_date,
+            "type": pt.task_type,
+        }
+        for pt in db.query(NursePassPlannerTask)
+        .filter(
+            NursePassPlannerTask.user_id == current_user.id,
+            NursePassPlannerTask.status != "completed",
+        )
+        .order_by(NursePassPlannerTask.scheduled_date.asc())
+        .limit(5)
+        .all()
     ]
 
-    # 8. Notifications & Achievements
-    notifications = db.query(NursePassDashboardNotification).filter(NursePassDashboardNotification.user_id == current_user.id).order_by(NursePassDashboardNotification.created_at.desc()).all()
+    notifications = (
+        db.query(NursePassNotificationItem)
+        .filter(NursePassNotificationItem.user_id == current_user.id)
+        .order_by(NursePassNotificationItem.created_at.desc())
+        .limit(10)
+        .all()
+    )
     unread_notifications_count = sum(1 for n in notifications if not n.is_read)
 
-    achievements = db.query(NursePassAchievement).filter(NursePassAchievement.user_id == current_user.id).all()
+    badges = db.query(NursePassDashboardBadge).filter(NursePassDashboardBadge.user_id == current_user.id).all()
+
+    strong_subjects = [s["subject"] for s in subject_progress if s["accuracy_pct"] >= 75]
+    weak_subjects = [s["subject"] for s in subject_progress if s["accuracy_pct"] < 75]
+
+    days_remaining = 0
+    if sub and sub.expiry_date and plan_id != "FREE":
+        days_remaining = max(0, (sub.expiry_date - datetime.utcnow()).days)
+
+    daily_goal = current_user.daily_study_goal_mins or 60
+    completed_tasks_cnt = sum(1 for t in todays_plan if t["is_completed"])
+    study_progress_pct = int((completed_tasks_cnt / len(todays_plan)) * 100) if todays_plan else 0
 
     return {
         "status": "success",
@@ -226,120 +306,148 @@ def get_dashboard_overview(
             "role": current_user.role,
             "subscription_plan": plan_id,
             "study_streak_days": study_streak_days,
-            "today_quote": today_quote
+            "today_quote": "Consistent clinical reasoning practice strengthens bedside judgment.",
         },
         "overview_cards": {
             "target_exam": current_user.target_exam,
-            "study_progress_pct": 82,
-            "daily_goal_mins": current_user.daily_study_goal_mins,
-            "daily_goal_progress_mins": 45,
+            "study_progress_pct": study_progress_pct,
+            "daily_goal_mins": daily_goal,
+            "daily_goal_progress_mins": study_mins_today,
             "questions_solved": questions_solved,
-            "mock_tests_taken": mock_tests_taken,
+            "mock_tests_taken": len(mocks),
             "average_accuracy_pct": avg_accuracy,
             "total_study_hours": study_hours,
-            "ai_readiness_score": ai_readiness_score
+            "ai_readiness_score": ai_readiness_score,
         },
         "continue_learning": continue_learning,
-        "todays_plan": tasks,
+        "todays_plan": todays_plan,
         "subject_progress": subject_progress,
         "weekly_trend": weekly_trend,
         "performance_summary": {
             "total_attempted": questions_solved,
-            "correct_count": int(questions_solved * (avg_accuracy / 100)),
-            "incorrect_count": int(questions_solved * (1 - avg_accuracy / 100)),
+            "correct_count": total_correct,
+            "incorrect_count": max(0, questions_solved - total_correct),
             "accuracy_pct": avg_accuracy,
-            "avg_time_per_question_secs": 42,
-            "strong_subjects": ["Maternal & Child Health", "Psychiatric Nursing", "Medical-Surgical"],
-            "weak_subjects": ["Pharmacology Dosage Calculations", "EKG Arrhythmia Interpretation"]
+            "avg_time_per_question_secs": (
+                int((sum(m.time_taken_mins for m in mocks) * 60) / questions_solved)
+                if questions_solved > 0
+                else 0
+            ),
+            "strong_subjects": strong_subjects,
+            "weak_subjects": weak_subjects,
         },
         "ai_recommendations": ai_recommendations,
         "upcoming_schedule": upcoming_schedule,
         "notifications": notifications,
         "unread_notifications_count": unread_notifications_count,
-        "achievements": achievements,
+        "achievements": badges,
         "profile_completion": {
             "percentage": profile_completion_pct,
-            "checklist": checklist_items
+            "checklist": checklist_items,
         },
         "subscription_widget": {
             "plan_id": plan_id,
             "status": sub.status if sub else "active",
-            "days_remaining": 24 if plan_id != "FREE" else 0,
-            "features_unlocked": ["Unlimited AI Questions", "24/7 AI Chat Tutor", "OET Speech Evaluator"]
-        }
+            "days_remaining": days_remaining,
+            "features_unlocked": [],
+        },
     }
+
 
 @router.post("/tasks/{task_id}/toggle")
 def toggle_study_task(
     task_id: int,
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    task = db.query(NursePassStudyPlanTask).filter(
-        NursePassStudyPlanTask.id == task_id,
-        NursePassStudyPlanTask.user_id == current_user.id
-    ).first()
-    
-    if not task:
+    task = (
+        db.query(NursePassStudyPlanTask)
+        .filter(
+            NursePassStudyPlanTask.id == task_id,
+            NursePassStudyPlanTask.user_id == current_user.id,
+        )
+        .first()
+    )
+    if task:
+        task.is_completed = not task.is_completed
+        db.commit()
+        return {"status": "success", "task_id": task_id, "is_completed": task.is_completed}
+
+    planner_task = (
+        db.query(NursePassPlannerTask)
+        .filter(
+            NursePassPlannerTask.id == task_id,
+            NursePassPlannerTask.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not planner_task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    task.is_completed = not task.is_completed
+    is_done = planner_task.status == "completed"
+    planner_task.status = "pending" if is_done else "completed"
+    planner_task.completed_at = None if is_done else datetime.utcnow()
     db.commit()
-    return {"status": "success", "task_id": task_id, "is_completed": task.is_completed}
+    return {"status": "success", "task_id": task_id, "is_completed": not is_done}
+
 
 @router.post("/notifications/mark-read")
 def mark_notifications_read(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     db.query(NursePassDashboardNotification).filter(
         NursePassDashboardNotification.user_id == current_user.id
     ).update({"is_read": True})
+    db.query(NursePassNotificationItem).filter(
+        NursePassNotificationItem.user_id == current_user.id
+    ).update({"is_read": True})
     db.commit()
     return {"status": "success", "message": "Notifications marked as read"}
+
 
 @router.get("/notes")
 def get_user_notes(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    notes = db.query(NursePassUserNote).filter(NursePassUserNote.user_id == current_user.id).order_by(NursePassUserNote.created_at.desc()).all()
+    notes = (
+        db.query(NursePassUserNote)
+        .filter(NursePassUserNote.user_id == current_user.id)
+        .order_by(NursePassUserNote.created_at.desc())
+        .all()
+    )
     return {"status": "success", "notes": notes}
+
 
 @router.post("/notes")
 def create_user_note(
     req: CreateNoteRequest,
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
     note = NursePassUserNote(
         user_id=current_user.id,
         topic=req.topic,
         title=req.title,
         content_text=req.content_text,
-        tags=req.tags or []
+        tags=req.tags or [],
     )
     db.add(note)
     db.commit()
     db.refresh(note)
     return {"status": "success", "note": note}
 
+
 @router.get("/certificates")
 def get_user_certificates(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    certs = db.query(NursePassCertificate).filter(NursePassCertificate.user_id == current_user.id).all()
-    if not certs:
-        # Default mock cert for testing
-        certs = [
-            {
-                "id": 1,
-                "certificate_name": "NCLEX-RN Diagnostic Readiness Certificate",
-                "exam_name": "NCLEX-RN Next-Gen",
-                "score": "92% (Pass Probability: High)",
-                "issue_date": datetime.utcnow().strftime("%Y-%m-%d"),
-                "certificate_url": "https://nursepass.ai/certificates/verify/10098"
-            }
-        ]
+    certs = (
+        db.query(NursePassCertificate)
+        .filter(NursePassCertificate.user_id == current_user.id)
+        .order_by(NursePassCertificate.issue_date.desc())
+        .all()
+    )
     return {"status": "success", "certificates": certs}

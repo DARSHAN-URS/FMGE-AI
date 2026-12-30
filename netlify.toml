@@ -5,7 +5,3 @@
 [[plugins]]
   package = "@netlify/plugin-nextjs"
 
-[[redirects]]
-  from = "/"
-  to = "/dashboard"
-  status = 302

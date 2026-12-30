@@ -2,7 +2,7 @@
 FMGE AI API Package
 ====================
 Master router for FMGE AI (Foreign Medical Graduate Examination) product.
-Mounted under prefix /api/fmge by the main application.
+Mounted under prefix /api/fmge.
 """
 from fastapi import APIRouter
 import time
@@ -22,9 +22,8 @@ from .fmge_notifications import fmge_notifications_router
 from .fmge_institutions import fmge_institutions_router
 from .fmge_admin import fmge_admin_router
 
-fmge_router = APIRouter(tags=["FMGE AI"])
+fmge_router = APIRouter(prefix="/api/fmge", tags=["FMGE AI"])
 
-# Include sub-routers
 fmge_router.include_router(fmge_landing_router)
 fmge_router.include_router(fmge_auth_router)
 fmge_router.include_router(fmge_dashboard_router)
@@ -41,6 +40,7 @@ fmge_router.include_router(fmge_notifications_router)
 fmge_router.include_router(fmge_institutions_router)
 fmge_router.include_router(fmge_admin_router)
 
+
 @fmge_router.get("/status", tags=["FMGE AI"])
 async def fmge_status():
     """FMGE AI product status endpoint."""
@@ -54,8 +54,7 @@ async def fmge_status():
             "300-Q NBE CBT Test Simulator",
             "FMGE AI Clinical Tutor",
             "AI Study Planner",
-            "Weak Area Performance Analytics"
+            "Weak Area Performance Analytics",
         ],
-        "timestamp": time.time()
+        "timestamp": time.time(),
     }
-

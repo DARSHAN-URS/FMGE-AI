@@ -46,6 +46,7 @@ export default function RegisterPage() {
         email,
         password,
         options: {
+          emailRedirectTo: typeof window !== "undefined" ? `${window.location.origin}/dashboard` : undefined,
           data: {
             full_name: fullName,
             phone,
@@ -84,7 +85,7 @@ export default function RegisterPage() {
             Create Your <span className="gradient-text">FMGE AI Account</span>
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Join 14,000+ foreign medical graduates preparing for NBE FMGE & NMC NExT
+            Foreign medical graduate preparation workspace for NBE FMGE &amp; NMC NExT
           </p>
         </div>
 

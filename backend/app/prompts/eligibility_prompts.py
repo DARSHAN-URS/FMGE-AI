@@ -9,14 +9,14 @@ DO NOT include any commentary, extra notes, markdown wrappers (like ```json), or
 
 JSON SCHEMA:
 {
-  "overall_score": 85, // integer between 0 and 100 based on GPA, English score, and experience
-  "admission_probability": "High", // "Low", "Medium", or "High"
-  "scholarship_potential": "Medium", // "Low", "Medium", or "High"
-  "visa_readiness": "High", // "Low", "Medium", or "High"
-  "strengths": ["Strong GPA in Bachelors", "No backlogs", "Has active passport"], // list of strings
-  "weaknesses": ["English score slightly below top-tier average", "Has 2 gap years"], // list of strings
-  "suggested_improvements": ["Retake IELTS to aim for 7.5+", "Add a professional internship to cover gap years"], // list of strings
-  "recommended_countries": ["Canada", "United Kingdom"], // list of strings
+  "overall_score": 85,
+  "admission_probability": "High",
+  "scholarship_potential": "Medium",
+  "visa_readiness": "High",
+  "strengths": ["Strong GPA in Bachelors", "No backlogs", "Has active passport"],
+  "weaknesses": ["English score slightly below top-tier average", "Has 2 gap years"],
+  "suggested_improvements": ["Retake IELTS to aim for 7.5+", "Add a professional internship to cover gap years"],
+  "recommended_countries": ["Canada", "United Kingdom"],
   "recommended_universities": [
     {
       "name": "University of Toronto",
@@ -24,8 +24,9 @@ JSON SCHEMA:
       "reasoning": "Strong match for your GPA and budget, offers excellent post-study work paths."
     }
   ],
-  "suggested_next_steps": ["Compile financial proof documents", "Prepare reference letters", "Schedule expert consultation call"] // list of strings
+  "suggested_next_steps": ["Compile financial proof documents", "Prepare reference letters", "Schedule expert consultation call"]
 }
+Rules: overall_score must be an integer 0-100; admission_probability, scholarship_potential, and visa_readiness must each be "Low", "Medium", or "High"; all array fields are lists of strings (except recommended_universities).
 """
 
 USER_PROMPT_TEMPLATE = """

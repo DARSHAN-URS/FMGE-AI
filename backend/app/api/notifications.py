@@ -5,6 +5,7 @@ from sqlalchemy import desc
 from typing import List, Dict, Any
 
 from ..database import get_db
+from ..auth import get_current_user, require_role, require_user_id
 from ..models import (
     NotificationTemplate,
     WhatsAppNotification,
@@ -27,32 +28,26 @@ router = APIRouter(tags=["notifications"])
 @router.post("/api/notifications/event", status_code=status.HTTP_202_ACCEPTED)
 def trigger_notification_event(
     payload: Dict[str, Any],
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
 ):
     """
-    Triggers a platform notification event, variable interpolator compile, and queues message.
-    Payload keys:
-      - "event_type": ELIGIBILITY_COMPLETED, PAYMENT_SUCCESS, SOP_GENERATED, etc.
-      - "phone_number": e.g., "+919891263337"
-      - "variables": Dict of keys/values (e.g. {"student_name": "John", "amount": "₹999"})
+    Triggers a platform notification event, compiles template variables, and dispatches via Twilio.
     """
+    user_id = require_user_id(current_user)
     event_type = payload.get("event_type")
-    phone = payload.get("phone_number", "+919891263337")
-    variables = payload.get("variables", {})
+    phone = (payload.get("phone_number") or "").strip()
+    variables = dict(payload.get("variables") or {})
 
-    if not event_type:
+    if not event_type or not phone:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing event_type parameter."
+            detail="Both event_type and phone_number are required."
         )
-
-    # Compile student_name fallback if missing
-    if "student_name" not in variables:
-        variables["student_name"] = "Student Partner"
 
     notif = dispatch_whatsapp_event(
         db,
-        user_id="guest_user",
+        user_id=user_id,
         event_type=event_type,
         payload=variables,
         phone_number=phone
@@ -67,14 +62,16 @@ def trigger_notification_event(
 @router.post("/api/notifications/send", response_model=WhatsAppNotificationResponse, status_code=status.HTTP_201_CREATED)
 def direct_send_message(
     payload: Dict[str, Any],
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    admin_user: dict = Depends(require_role(["admin", "superadmin"]))
 ):
     """
-    Sends a direct message bypassing preferences filters (admin/direct alerts tool).
+    Admin endpoint to send a direct WhatsApp message immediately via Twilio.
     """
-    phone = payload.get("phone_number")
-    msg_content = payload.get("message")
+    phone = (payload.get("phone_number") or "").strip()
+    msg_content = (payload.get("message") or "").strip()
     event = payload.get("event_type", "DIRECT_ALERT")
+    target_user_id = payload.get("user_id") or admin_user.get("sub")
 
     if not phone or not msg_content:
         raise HTTPException(
@@ -83,7 +80,7 @@ def direct_send_message(
         )
 
     notif = WhatsAppNotification(
-        user_id="guest_user",
+        user_id=target_user_id,
         event_type=event,
         phone_number=phone,
         template_name="Direct Override",
@@ -94,25 +91,36 @@ def direct_send_message(
     db.commit()
     db.refresh(notif)
 
-    # Process immediately
-    process_notification_delivery(db, notif)
+    delivered = process_notification_delivery(db, notif)
+    if not delivered:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WhatsApp delivery failed or Twilio credentials are not configured."
+        )
     return notif
 
 
 @router.get("/api/notifications/history", response_model=List[WhatsAppNotificationResponse])
-def get_notifications_history(db: Session = Depends(get_db)):
+def get_notifications_history(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
     """
-    Fetches the WhatsApp notification log history for the current user.
+    Fetches the WhatsApp notification log history for the authenticated user.
     """
+    user_id = require_user_id(current_user)
     return db.query(WhatsAppNotification).filter(
-        WhatsAppNotification.user_id == "guest_user"
+        WhatsAppNotification.user_id == user_id
     ).order_by(desc(WhatsAppNotification.created_at)).all()
 
 
 @router.get("/api/notifications/templates", response_model=List[NotificationTemplateResponse])
-def get_notification_templates(db: Session = Depends(get_db)):
+def get_notification_templates(
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_role(["admin", "superadmin"]))
+):
     """
-    Lists all seeded WhatsApp notification templates (for admin configs).
+    Admin-only: lists all WhatsApp notification templates.
     """
     return db.query(NotificationTemplate).all()
 
@@ -121,10 +129,11 @@ def get_notification_templates(db: Session = Depends(get_db)):
 def update_notification_template(
     tmpl_id: str,
     payload: NotificationTemplateUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_role(["admin", "superadmin"]))
 ):
     """
-    Edits a template variable body content or toggles active status.
+    Admin-only: edits a template body content or toggles active status.
     """
     tmpl = db.query(NotificationTemplate).filter(NotificationTemplate.id == tmpl_id).first()
     if not tmpl:
@@ -141,48 +150,66 @@ def update_notification_template(
 
 
 @router.post("/api/notifications/retry")
-def trigger_retry_queue(db: Session = Depends(get_db)):
+def trigger_retry_queue(
+    db: Session = Depends(get_db),
+    _admin: dict = Depends(require_role(["admin", "superadmin"]))
+):
     """
-    Manually triggers process loop retries for failed 'Retry' messages.
+    Admin-only: processes retries for failed/retry WhatsApp messages.
     """
     retry_count = retry_failed_notifications(db)
     return {"message": "Retry queue processed.", "successful_retries": retry_count}
 
 
 @router.post("/api/notifications/retry/{notif_id}", response_model=WhatsAppNotificationResponse)
-def retry_single_notification(notif_id: str, db: Session = Depends(get_db)):
+def retry_single_notification(
+    notif_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
     """
-    Manually retries a specific failed notification logs.
+    Manually retries a specific failed notification owned by the authenticated user.
     """
-    notif = db.query(WhatsAppNotification).filter(WhatsAppNotification.id == notif_id).first()
+    user_id = require_user_id(current_user)
+    notif = db.query(WhatsAppNotification).filter(
+        WhatsAppNotification.id == notif_id,
+        WhatsAppNotification.user_id == user_id
+    ).first()
     if not notif:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Notification log entry not found."
         )
 
-    # Force status reset
     notif.status = "Pending"
     db.commit()
 
-    process_notification_delivery(db, notif)
+    delivered = process_notification_delivery(db, notif)
+    if not delivered:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="WhatsApp retry failed or Twilio credentials are not configured."
+        )
     return notif
 
 
 # OPT-IN USER PREFERENCES ENDPOINTS
 @router.get("/api/notifications/preferences", response_model=NotificationPreferenceResponse)
-def get_notification_preferences(db: Session = Depends(get_db)):
+def get_notification_preferences(
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
     """
-    Fetches the notification preference settings for the current user.
+    Fetches the notification preference settings for the authenticated user.
     """
+    user_id = require_user_id(current_user)
     pref = db.query(UserNotificationPreference).filter(
-        UserNotificationPreference.user_id == "guest_user"
+        UserNotificationPreference.user_id == user_id
     ).first()
 
     if not pref:
-        # Spin up defaults
         pref = UserNotificationPreference(
-            user_id="guest_user",
+            user_id=user_id,
             enable_whatsapp=True,
             categories=["eligibility", "payments", "sop", "documents", "consultations", "account", "general"]
         )
@@ -196,17 +223,19 @@ def get_notification_preferences(db: Session = Depends(get_db)):
 @router.put("/api/notifications/preferences", response_model=NotificationPreferenceResponse)
 def update_notification_preferences(
     payload: NotificationPreferenceUpdate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
 ):
     """
-    Updates WhatsApp enable flags and category categories list.
+    Updates WhatsApp enable flags and category preferences for the authenticated user.
     """
+    user_id = require_user_id(current_user)
     pref = db.query(UserNotificationPreference).filter(
-        UserNotificationPreference.user_id == "guest_user"
+        UserNotificationPreference.user_id == user_id
     ).first()
 
     if not pref:
-        pref = UserNotificationPreference(user_id="guest_user")
+        pref = UserNotificationPreference(user_id=user_id)
         db.add(pref)
 
     pref.enable_whatsapp = payload.enable_whatsapp

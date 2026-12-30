@@ -336,34 +336,35 @@ def log_activity(db: Session, user_id: str, activity_type: str, title: str, refe
 
 
 def trigger_email_dispatch(db: Session, user_id: str, email: str, subject: str, body_html: str, attachments: list = None) -> EmailLog:
-    """Dispatches a real email and logs to database."""
-    # Production SMTP or API email sender logic goes here.
-    # For now, we simulate success and save record.
+    """Dispatches a real email via email_service and records authentic Sent/Failed status."""
+    from .email_service import send_email
+
+    delivered = send_email(email, subject, body_html, raise_on_failure=False)
+    status_val = "Sent" if delivered else "Failed"
+
     try:
         log = EmailLog(
             user_id=user_id,
             recipient_email=email,
             subject=subject,
             body_html=body_html,
-            status="Sent",
+            status=status_val,
             attachments=attachments
         )
         db.add(log)
         db.commit()
         db.refresh(log)
 
-        # Log to activity feed
-        log_activity(db, user_id, "email", f"Email: {subject}", log.id)
-        
-        # Save a notification
-        n = Notification(
-            user_id=user_id,
-            type="info",
-            title=f"Email Sent: {subject}",
-            message="Check your inbox or the emails history tab in the Communication Center."
-        )
-        db.add(n)
-        db.commit()
+        if delivered:
+            log_activity(db, user_id, "email", f"Email sent: {subject}", log.id)
+            n = Notification(
+                user_id=user_id,
+                type="info",
+                title=f"Email Sent: {subject}",
+                message="Recorded in your communication emails history."
+            )
+            db.add(n)
+            db.commit()
 
         return log
     except Exception as e:
@@ -373,27 +374,29 @@ def trigger_email_dispatch(db: Session, user_id: str, email: str, subject: str, 
 
 
 def trigger_whatsapp_dispatch(db: Session, user_id: str, phone: str, template: str, variables: list) -> WhatsAppNotification:
-    """Dispatches real WhatsApp messages via provider APIs and registers status logs."""
+    """Dispatches real WhatsApp messages via Twilio delivery queue and records authentic status."""
+    from .notifications.queue import process_notification_delivery
+
+    message = f"{template}: {', '.join(variables)}" if variables else template
     try:
-        # Construct message content based on templates
-        message = f"WhatsApp Event notification: [{template}] variables: {', '.join(variables)}"
-        
         log = WhatsAppNotification(
             user_id=user_id,
             event_type=template,
             phone_number=phone,
             template_name=template,
             message=message,
-            status="Sent"
+            status="Pending"
         )
         db.add(log)
         db.commit()
         db.refresh(log)
 
-        log_activity(db, user_id, "whatsapp", f"WhatsApp alert template: {template}", log.id)
+        process_notification_delivery(db, log)
+        db.refresh(log)
+        log_activity(db, user_id, "whatsapp", f"WhatsApp ({log.status}): {template}", log.id)
         return log
     except Exception as e:
-        logger.error(f"WhatsApp dispatch log error: {str(e)}")
+        logger.error(f"WhatsApp dispatch error: {str(e)}")
         db.rollback()
         raise
 

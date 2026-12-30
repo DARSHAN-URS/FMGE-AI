@@ -1,314 +1,378 @@
-"""
-FMGE AI — AI Performance Analytics, Predictive Intelligence & Exam Readiness API Router
-========================================================================================
-Provides dynamic endpoints for overall FMGE readiness scores, pass probability prediction,
-interactive "What-If" study scenario simulation, 19-subject performance matrix,
-clinical & image interpretation analytics, AI intervention recommendations, faculty analytics, and PDF reports.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
+from datetime import datetime
+import json
+from typing import Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
-import time
+from sqlalchemy.orm import Session
+
+from ...database import get_db
+from ...models_fmge import (
+    FMGEClinicalSession,
+    FMGEImageAnnotation,
+    FMGEInstitutionStudent,
+    FMGEMockSession,
+    FMGEQuestionAttempt,
+    FMGESubject,
+    FMGEUserProfile,
+)
+from .fmge_auth import get_fmge_current_user, require_fmge_role
 
 fmge_analytics_router = APIRouter(prefix="/analytics", tags=["FMGE AI Performance Analytics"])
 
-# ── Schemas ─────────────────────────────────────────────────────────
 
 class PredictPassRequest(BaseModel):
-    user_id: str
-    extra_weeks_study: Optional[int] = 0
-    extra_mocks_count: Optional[int] = 0
-    improve_pharmacology: Optional[bool] = False
-
-class ReportDownloadRequest(BaseModel):
-    user_id: str
-    report_type: str = "performance_summary" # performance_summary, subject_matrix, clinical_report
-    format: str = "pdf" # pdf, csv, excel
+    extra_hours_per_day: float = 1.0
+    extra_qbank_per_week: int = 100
+    extra_mocks: int = 2
+    target_daily_hours: Optional[float] = None
+    target_mocks_count: Optional[int] = None
 
 
-# ── Analytics Overview Endpoint ──────────────────────────────────────
+def _compute_baseline_metrics(db: Session, user_id: str) -> Dict[str, float]:
+    attempts = db.query(FMGEQuestionAttempt).filter(FMGEQuestionAttempt.user_id == user_id).all()
+    completed_mocks = (
+        db.query(FMGEMockSession)
+        .filter(FMGEMockSession.user_id == user_id, FMGEMockSession.status == "completed")
+        .all()
+    )
+    correct_q = sum(1 for a in attempts if a.is_correct)
+    q_acc = (correct_q / len(attempts)) * 100.0 if attempts else 0.0
+
+    if completed_mocks:
+        avg_mock_pct = sum(
+            (m.calculated_score / max(m.max_marks or 1, 1)) * 100.0 for m in completed_mocks
+        ) / len(completed_mocks)
+        predicted_marks = round((avg_mock_pct / 100.0) * 300.0)
+        blended_pct = avg_mock_pct * 0.7 + (q_acc * 0.3 if attempts else 0.0)
+    elif attempts:
+        predicted_marks = round((q_acc / 100.0) * 300.0)
+        blended_pct = q_acc
+    else:
+        predicted_marks = 0
+        blended_pct = 0.0
+
+    if predicted_marks == 0 and not attempts and not completed_mocks:
+        pass_prob = 0.0
+    else:
+        # Logistic-like ramp centered on 150/300 NBE passing mark
+        pass_prob = round(max(5.0, min(98.0, 50.0 + (predicted_marks - 150) * 0.65)), 1)
+
+    return {
+        "total_attempts": float(len(attempts)),
+        "qbank_accuracy_pct": round(q_acc, 1),
+        "mocks_completed": float(len(completed_mocks)),
+        "predicted_marks": float(predicted_marks),
+        "pass_probability_pct": pass_prob,
+        "blended_pct": round(blended_pct, 1),
+    }
+
 
 @fmge_analytics_router.get("/overview")
-async def get_analytics_overview():
-    """Returns aggregated student metrics across QBank, Mocks, Cases, Image Lab, & Planner."""
+def get_analytics_overview(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    m = _compute_baseline_metrics(db, current_user.id)
+    attempts = db.query(FMGEQuestionAttempt).filter(FMGEQuestionAttempt.user_id == current_user.id).all()
+    mocks = (
+        db.query(FMGEMockSession)
+        .filter(FMGEMockSession.user_id == current_user.id, FMGEMockSession.status == "completed")
+        .order_by(FMGEMockSession.submitted_at.asc())
+        .all()
+    )
+
+    by_subj: Dict[str, Dict[str, int]] = {}
+    for a in attempts:
+        b = by_subj.setdefault(a.subject, {"correct": 0, "total": 0})
+        b["total"] += 1
+        if a.is_correct:
+            b["correct"] += 1
+
+    weak_subjects = [
+        subj for subj, counts in by_subj.items()
+        if counts["total"] >= 1 and (counts["correct"] / counts["total"]) < 0.6
+    ]
+    strong_subjects = [
+        subj for subj, counts in by_subj.items()
+        if counts["total"] >= 1 and (counts["correct"] / counts["total"]) >= 0.75
+    ]
+
     return {
         "success": True,
-        "readiness": {
-            "overall_readiness_pct": 84.5,
-            "subject_mastery_pct": 82.0,
-            "clinical_reasoning_pct": 88.4,
-            "image_interpretation_pct": 89.0,
-            "revision_completion_pct": 91.0,
-            "time_management_pct": 81.2,
-            "estimated_marks": "194 / 300",
+        "overview": {
+            "total_questions_solved": int(m["total_attempts"]),
+            "qbank_accuracy_pct": m["qbank_accuracy_pct"],
+            "mocks_completed": int(m["mocks_completed"]),
+            "predicted_score": int(m["predicted_marks"]),
+            "max_score": 300,
             "pass_cutoff": 150,
-            "pass_status": "PASSED (Above Cutoff by +44 Marks)"
+            "pass_probability_pct": m["pass_probability_pct"],
+            "weak_subjects": weak_subjects,
+            "strong_subjects": strong_subjects,
+            "score_trend": [
+                {
+                    "title": mk.title,
+                    "score": mk.calculated_score,
+                    "max_marks": mk.max_marks,
+                    "pct": round((mk.calculated_score / max(mk.max_marks or 1, 1)) * 100.0, 1),
+                    "date": mk.submitted_at.strftime("%Y-%m-%d") if mk.submitted_at else "",
+                }
+                for mk in mocks
+            ],
         },
-        "pass_prediction": {
-            "probability_pct": 89.4,
-            "confidence_interval": "86.2% – 92.5%",
-            "expected_score_range": "188 – 202 Marks",
-            "target_exam_date": "2026-12-15",
-            "readiness_status": "High Probability of Passing"
-        },
-        "productivity": {
-            "weekly_focus_hours": 28.5,
-            "task_completion_pct": 92.4,
-            "learning_velocity_qs_per_hr": 42,
-            "study_streak_days": 7
-        }
     }
 
-
-# ── Pass Prediction & "What-If" Simulator Endpoint ─────────────────
 
 @fmge_analytics_router.post("/predict-pass")
-async def simulate_pass_prediction(request: PredictPassRequest):
-    """Simulates pass probability changes based on study inputs."""
-    base_score = 194
-    base_prob = 89.4
+def predict_pass_probability(
+    payload: PredictPassRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    m = _compute_baseline_metrics(db, current_user.id)
+    base_marks = int(m["predicted_marks"])
+    base_prob = float(m["pass_probability_pct"])
 
-    # Apply "What-If" boost calculations
-    score_boost = (request.extra_weeks_study * 3) + (request.extra_mocks_count * 2.5) + (10 if request.improve_pharmacology else 0)
-    simulated_score = min(int(base_score + score_boost), 285)
-    simulated_prob = min(round(base_prob + (score_boost * 0.4), 1), 99.5)
+    extra_hrs = max(0.0, payload.target_daily_hours if payload.target_daily_hours is not None else payload.extra_hours_per_day)
+    extra_mocks = max(0, payload.target_mocks_count if payload.target_mocks_count is not None else payload.extra_mocks)
+    qbank_boost = min(22.0, (max(0, payload.extra_qbank_per_week) / 100.0) * 4.5)
+    hours_boost = min(18.0, extra_hrs * 5.0)
+    mock_boost = min(15.0, extra_mocks * 3.5)
+
+    projected_gain = int(round(qbank_boost + hours_boost + mock_boost)) if (m["total_attempts"] > 0 or m["mocks_completed"] > 0) else 0
+    simulated_marks = min(300, base_marks + projected_gain)
+    simulated_prob = (
+        round(max(base_prob, min(99.0, 50.0 + (simulated_marks - 150) * 0.65)), 1)
+        if simulated_marks > 0
+        else 0.0
+    )
 
     return {
         "success": True,
-        "simulated_score": f"{simulated_score} / 300",
-        "simulated_pass_probability": f"{simulated_prob}%",
-        "score_gain": f"+{int(score_boost)} Marks",
-        "simulation_parameters": {
-            "extra_weeks": request.extra_weeks_study,
-            "extra_mocks": request.extra_mocks_count,
-            "pharmacology_boost": request.improve_pharmacology
-        }
+        "current_marks": base_marks,
+        "current_probability": base_prob,
+        "simulated_marks": simulated_marks,
+        "simulated_probability": simulated_prob,
+        "projected_gain_marks": projected_gain,
+        "note": (
+            "Projection modeled from your persisted QBank and Mock attempts."
+            if (m["total_attempts"] > 0 or m["mocks_completed"] > 0)
+            else "Complete at least one QBank question or mock test to establish a personal baseline."
+        ),
     }
 
-
-# ── 19-Subject Analytics Matrix Endpoint ───────────────────────────
 
 @fmge_analytics_router.get("/subject-breakdown")
-async def get_subject_matrix():
-    """Returns 19 FMGE subjects performance matrix."""
-    matrix = [
-        {"subject": "General Medicine", "category": "Clinical", "completion_pct": 74.0, "accuracy_pct": 81.8, "avg_speed_sec": 44, "status": "Strong"},
-        {"subject": "General Surgery", "category": "Clinical", "completion_pct": 68.0, "accuracy_pct": 78.1, "avg_speed_sec": 46, "status": "Good"},
-        {"subject": "Obstetrics & Gynecology", "category": "Clinical", "completion_pct": 82.0, "accuracy_pct": 86.6, "avg_speed_sec": 42, "status": "Strong"},
-        {"subject": "Pharmacology", "category": "Para-Clinical", "completion_pct": 52.0, "accuracy_pct": 61.5, "avg_speed_sec": 52, "status": "Needs Revision"},
-        {"subject": "Pathology", "category": "Para-Clinical", "completion_pct": 61.0, "accuracy_pct": 72.4, "avg_speed_sec": 48, "status": "Good"},
-        {"subject": "Community Medicine (PSM)", "category": "Para-Clinical", "completion_pct": 45.0, "accuracy_pct": 58.0, "avg_speed_sec": 55, "status": "Priority Weak Spot"}
-    ]
-    return {"success": True, "matrix": matrix}
+def get_subject_matrix(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    subjects = db.query(FMGESubject).order_by(FMGESubject.weightage_qs.desc()).all()
+    attempts = db.query(FMGEQuestionAttempt).filter(FMGEQuestionAttempt.user_id == current_user.id).all()
 
+    by_sub: Dict[str, Dict[str, int]] = {}
+    for a in attempts:
+        b = by_sub.setdefault(a.subject, {"attempted": 0, "correct": 0, "time_sum": 0})
+        b["attempted"] += 1
+        b["time_sum"] += a.time_taken_seconds or 0
+        if a.is_correct:
+            b["correct"] += 1
 
-# ── Clinical & Image Analytics Endpoint ────────────────────────────
+    matrix = []
+    for sub in subjects:
+        s = by_sub.get(sub.name, {"attempted": 0, "correct": 0, "time_sum": 0})
+        acc = round((s["correct"] / s["attempted"]) * 100.0, 1) if s["attempted"] else 0.0
+        avg_sec = round(s["time_sum"] / s["attempted"], 1) if s["attempted"] else 0.0
+        status = "Not Started"
+        if s["attempted"] > 0:
+            status = "Strong" if acc >= 75.0 else ("Developing" if acc >= 55.0 else "Needs Focus")
+        matrix.append(
+            {
+                "subject": sub.name,
+                "category": sub.category,
+                "weightage_qs": sub.weightage_qs,
+                "attempted": s["attempted"],
+                "correct": s["correct"],
+                "accuracy_pct": acc,
+                "avg_seconds": avg_sec,
+                "status": status,
+            }
+        )
+
+    return {"success": True, "subjects": matrix}
+
 
 @fmge_analytics_router.get("/clinical-and-image")
-async def get_clinical_image_analytics():
-    """Returns clinical reasoning & medical image interpretation metrics."""
+def get_clinical_and_image_analytics(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    cases = (
+        db.query(FMGEClinicalSession)
+        .filter(FMGEClinicalSession.user_id == current_user.id, FMGEClinicalSession.status == "completed")
+        .all()
+    )
+    annotations = (
+        db.query(FMGEImageAnnotation)
+        .filter(FMGEImageAnnotation.user_id == current_user.id)
+        .all()
+    )
+    avg_case = round(sum(c.score or 0.0 for c in cases) / len(cases), 1) if cases else 0.0
+    avg_img = round(sum(a.accuracy_pct or 0.0 for a in annotations) / len(annotations), 1) if annotations else 0.0
+
     return {
         "success": True,
-        "clinical_reasoning": {
-            "score_avg_pct": 88.4,
-            "diagnostic_accuracy_pct": 91.2,
-            "investigation_efficiency_pct": 86.5,
-            "emergency_success_pct": 92.0
-        },
-        "medical_image_lab": {
-            "radiology_accuracy_pct": 89.0,
-            "ecg_accuracy_pct": 92.5,
-            "histopathology_accuracy_pct": 84.0,
-            "dermatology_accuracy_pct": 91.0
-        }
+        "clinical_cases_completed": len(cases),
+        "clinical_average_score_pct": avg_case,
+        "image_annotations_completed": len(annotations),
+        "image_localization_accuracy_pct": avg_img,
     }
 
-
-# ── AI Intervention Recommendations Endpoint ────────────────────────
 
 @fmge_analytics_router.get("/recommendations")
-async def get_ai_recommendations():
-    """Returns dynamic AI intervention cards."""
-    recommendations = [
-        {
-            "id": "rec-1",
-            "priority": "HIGH",
-            "title": "Revise Autonomic Pharmacology & Antimicrobial Mechanisms",
-            "reason": "Accuracy in Pharmacology is 61.5% (15% below clinical average).",
-            "expected_gain": "+8 Marks in FMGE",
-            "estimated_mins": 45,
-            "action_url": "/qbank?subject=pharmacology"
-        },
-        {
-            "id": "rec-2",
-            "priority": "HIGH",
-            "title": "Attempt NBE Grand Test #2",
-            "reason": "Increasing mock frequency from 1 to 2 per month improves time management by 12s/MCQ.",
-            "expected_gain": "+12 Marks in FMGE",
-            "estimated_mins": 300,
-            "action_url": "/mocks"
-        },
-        {
-            "id": "rec-3",
-            "priority": "MEDIUM",
-            "title": "Review PSM Vaccine Schedule & Biostatistics",
-            "reason": "PSM completion is 45.0%. Target completion is 70% before Aug 15.",
-            "expected_gain": "+6 Marks in FMGE",
-            "estimated_mins": 30,
-            "action_url": "/planner"
-        }
-    ]
-    return {"success": True, "recommendations": recommendations}
+def get_analytics_recommendations(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    m = _compute_baseline_metrics(db, current_user.id)
+    attempts = db.query(FMGEQuestionAttempt).filter(FMGEQuestionAttempt.user_id == current_user.id).all()
 
+    recs = []
+    if not attempts:
+        recs.append(
+            {
+                "id": "rec-start-qbank",
+                "priority": "High",
+                "title": "Complete Baseline QBank Assessment",
+                "reason": "Solve at least 20 clinical vignette questions so the engine can measure subject mastery.",
+                "action_url": "/qbank",
+            }
+        )
+    else:
+        by_sub: Dict[str, List[bool]] = {}
+        for a in attempts:
+            by_sub.setdefault(a.subject, []).append(bool(a.is_correct))
+        weakest = sorted(
+            by_sub.items(),
+            key=lambda kv: (sum(1 for x in kv[1] if x) / len(kv[1])),
+        )
+        for subj, vals in weakest[:2]:
+            acc = round((sum(1 for x in vals if x) / len(vals)) * 100.0, 1)
+            if acc < 75.0:
+                recs.append(
+                    {
+                        "id": f"rec-sub-{subj}",
+                        "priority": "High" if acc < 55.0 else "Medium",
+                        "title": f"Targeted Revision: {subj}",
+                        "reason": f"Current accuracy in {subj} is {acc}% across {len(vals)} attempts.",
+                        "action_url": "/qbank",
+                    }
+                )
 
-# ── Report Export Endpoint ──────────────────────────────────────────
+    if int(m["mocks_completed"]) == 0:
+        recs.append(
+            {
+                "id": "rec-mock",
+                "priority": "Medium",
+                "title": "Attempt Timed NBE CBT Mock Exam",
+                "reason": "Establish exam-speed pacing and full-length pass prediction metrics.",
+                "action_url": "/mocks",
+            }
+        )
+
+    return {"success": True, "recommendations": recs}
+
 
 @fmge_analytics_router.get("/reports/download")
-async def download_performance_report(type: str = "performance_summary", format: str = "pdf"):
-    """Generates exportable performance summary report."""
+def download_analytics_report(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    overview = get_analytics_overview(current_user=current_user, db=db)["overview"]
+    subjects = get_subject_matrix(current_user=current_user, db=db)["subjects"]
+    payload = {
+        "generated_at": datetime.utcnow().isoformat(),
+        "student_name": current_user.full_name,
+        "email": current_user.email,
+        "medical_college": current_user.medical_college,
+        "target_exam": current_user.target_exam,
+        "summary": overview,
+        "subject_matrix": subjects,
+    }
     return {
         "success": True,
-        "report_name": f"FMGE_AI_Performance_Report_{type}.{format}",
-        "download_url": "#",
-        "generated_at": int(time.time())
+        "filename": f"fmge_performance_report_{datetime.utcnow().strftime('%Y%m%d')}.json",
+        "mime_type": "application/json",
+        "report": payload,
+        "serialized_json": json.dumps(payload, indent=2),
     }
 
-
-# ── Faculty Analytics Endpoint ──────────────────────────────────────
 
 @fmge_analytics_router.get("/faculty")
-async def get_faculty_analytics():
-    """Returns faculty institution cohort metrics."""
+def get_faculty_cohort_analytics(
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["faculty", "institution_admin", "platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    students = db.query(FMGEInstitutionStudent).all()
+    student_ids = [s.user_id for s in students if s.user_id]
+    mocks = (
+        db.query(FMGEMockSession)
+        .filter(FMGEMockSession.user_id.in_(student_ids), FMGEMockSession.status == "completed")
+        .all()
+        if student_ids
+        else []
+    )
+    avg_pct = (
+        round(
+            sum((m.calculated_score / max(m.max_marks or 1, 1)) * 100.0 for m in mocks) / len(mocks),
+            1,
+        )
+        if mocks
+        else 0.0
+    )
     return {
         "success": True,
-        "cohort": {
-            "total_candidates": 1420,
-            "average_readiness_score": "81.4%",
-            "predicted_pass_rate": "86.2%",
-            "top_subject": "Obstetrics & Gynecology",
-            "weakest_subject": "Community Medicine (PSM)"
-        }
+        "total_roster_students": len(students),
+        "mocks_evaluated": len(mocks),
+        "cohort_average_pct": avg_pct,
     }
 
-
-# ── Country-Specific Gap Analysis Endpoint (F-M02) ──────────────────
 
 @fmge_analytics_router.get("/country-gap-analysis")
-async def get_country_gap_analysis(country: str = "Georgia"):
-    """
-    F-M02: Country-Specific Curriculum Gap Analysis.
-    Correlates foreign medical graduation country with historically weak FMGE NBE subjects
-    and provides targeted high-yield remedial modules.
-    """
-    country_lower = country.lower().strip()
-    
-    country_profiles = {
-        "georgia": {
-            "country": "Georgia",
-            "curriculum_style": "European / ECTS Credit System",
-            "historical_pass_rate_benchmark": "28.4%",
-            "top_curriculum_gaps": [
-                {
-                    "subject": "Forensic Medicine & Toxicology (FMT)",
-                    "severity": "CRITICAL",
-                    "reason": "Georgian curriculum teaches local European forensic inquests; does not cover Indian IPC/CrPC legal inquests, post-mortem signs in tropical climates, or dowry death jurisprudence.",
-                    "high_yield_recommendation": "Complete FMT High-Yield Inquest & Toxicology Pack (+10 Marks)"
-                },
-                {
-                    "subject": "Community Medicine (PSM)",
-                    "severity": "HIGH",
-                    "reason": "Absence of Indian National Health Programs (NHM, RNTCP, UIP) and Indian epidemiological biostatistics in Georgian medical curriculum.",
-                    "high_yield_recommendation": "Revise National Immunization Schedule & Vector-borne disease control programs"
-                }
-            ],
-            "strengths": ["Clinical Anatomy", "Internal Medicine Diagnostics", "Biochemistry"],
-            "suggested_action": "Prioritize FMT & PSM QBank modules to close 18-mark curriculum gap."
-        },
-        "russia": {
-            "country": "Russia",
-            "curriculum_style": "Russian Federation Specialist Diploma",
-            "historical_pass_rate_benchmark": "22.1%",
-            "top_curriculum_gaps": [
-                {
-                    "subject": "Tropical Medicine & Infectious Diseases",
-                    "severity": "CRITICAL",
-                    "reason": "Russian climate results in limited clinical exposure to Indian endemic diseases like Malaria, Dengue, Kala-azar, Filariasis, and Leprosy.",
-                    "high_yield_recommendation": "Master Tropical Parasitology & Fever Syndromes Module (+12 Marks)"
-                },
-                {
-                    "subject": "Obstetrics & Gynecology (OBG)",
-                    "severity": "HIGH",
-                    "reason": "Protocol differences between Russian obstetric triage and Indian Labour Room protocols (Partograph, PPH management).",
-                    "high_yield_recommendation": "Practice 50 NBE-style OBG Clinical Vignettes"
-                }
-            ],
-            "strengths": ["Pathology & Histology", "General Surgery", "Physiology"],
-            "suggested_action": "Focus on Tropical Infectious Diseases and Indian National Vaccine Guidelines."
-        },
-        "kazakhstan": {
-            "country": "Kazakhstan",
-            "curriculum_style": "Central Asian Modular Medical Curriculum",
-            "historical_pass_rate_benchmark": "24.6%",
-            "top_curriculum_gaps": [
-                {
-                    "subject": "Pharmacology (Drug of Choice & Adverse Effects)",
-                    "severity": "CRITICAL",
-                    "reason": "Differences in pharmacopoeial naming (Cyrillic brand names vs Indian/USAN generic names).",
-                    "high_yield_recommendation": "Revise Antimicrobials & Autonomic Pharmacology Rapid Flashcards"
-                },
-                {
-                    "subject": "Pediatrics (Neonatal Resuscitation & Malnutrition)",
-                    "severity": "HIGH",
-                    "reason": "Indian FMGE heavily tests SAM, PEM (Kwashiorkor, Marasmus) and IMNCI guidelines not emphasized in Central Asia.",
-                    "high_yield_recommendation": "Review IMNCI chart and PEM classification rules"
-                }
-            ],
-            "strengths": ["Microbiology", "Human Anatomy", "Pathophysiology"],
-            "suggested_action": "Reinforce Indian IMNCI guidelines and generic drug pharmacokinetics."
-        },
-        "uzbekistan": {
-            "country": "Uzbekistan",
-            "curriculum_style": "Bilingual Central Asian Curriculum",
-            "historical_pass_rate_benchmark": "25.2%",
-            "top_curriculum_gaps": [
-                {
-                    "subject": "Forensic Medicine (FMT)",
-                    "severity": "CRITICAL",
-                    "reason": "Indian Legal Medicine, Medical Negligence (IPC 304A), and autopsy guidelines are completely distinct.",
-                    "high_yield_recommendation": "Attempt 100 FMT Legal Medicine MCQs"
-                },
-                {
-                    "subject": "Dermatology & Venereology",
-                    "severity": "MEDIUM",
-                    "reason": "Indian NBE image-based questions (IBQs) heavily feature Leprosy, Leishmaniasis, and STDs.",
-                    "high_yield_recommendation": "Complete Educational PACS Dermatology Quiz"
-                }
-            ],
-            "strengths": ["General Surgery", "Ophthalmology", "Orthopedics"],
-            "suggested_action": "Target Indian Legal Jurisprudence and Medical Image Lab."
-        },
-        "philippines": {
-            "country": "Philippines",
-            "curriculum_style": "USMLE-Pattern MD Curriculum",
-            "historical_pass_rate_benchmark": "36.8%",
-            "top_curriculum_gaps": [
-                {
-                    "subject": "Forensic Medicine & Indian Jurisprudence",
-                    "severity": "HIGH",
-                    "reason": "Philippine curriculum is heavily US-focused; lacks Indian medico-legal documentation protocols.",
-                    "high_yield_recommendation": "Review Indian Courts, Inquests & Medical Council acts"
-                },
-                {
-                    "subject": "Community Medicine (Indian Rural Health)",
-                    "severity": "HIGH",
-                    "reason": "Indian Primary Health Centre (PHC) staffing, sanitation, and National Health Mission schemes.",
-                    "high_yield_recommendation": "Practice PSM National Health Programs Module"
-                }
-            ],
-            "strengths": ["Internal Medicine", "Clinical Case Vignettes", "Psychiatry"],
-            "suggested_action": "Quick revision on Indian Rural Health Administration and FMT Inquests."
+def get_country_gap_analysis(
+    country: Optional[str] = None,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    target_country = country or current_user.country_of_study or "All Regions"
+    subjects = db.query(FMGESubject).all()
+    attempts = db.query(FMGEQuestionAttempt).filter(FMGEQuestionAttempt.user_id == current_user.id).all()
+
+    user_sub_acc: Dict[str, float] = {}
+    grouped: Dict[str, List[bool]] = {}
+    for a in attempts:
+        grouped.setdefault(a.subject, []).append(bool(a.is_correct))
+    for subj, vals in grouped.items():
+        user_sub_acc[subj] = round((sum(1 for x in vals if x) / len(vals)) * 100.0, 1)
+
+    focus_areas = [
+        {
+            "subject": s.name,
+            "weightage_qs": s.weightage_qs,
+            "your_accuracy_pct": user_sub_acc.get(s.name, 0.0),
+            "target_benchmark_pct": 65.0,
+            "gap_pct": round(max(0.0, 65.0 - user_sub_acc.get(s.name, 0.0)), 1),
         }
+        for s in subjects
+        if s.weightage_qs >= 15
+    ]
+
+    return {
+        "success": True,
+        "country": target_country,
+        "focus_areas": focus_areas,
+        "summary": (
+            f"Gap comparison against NBE 50% passing threshold for {target_country} curriculum priorities."
+        ),
     }
-    
-    selected_data = country_profiles.get(country_lower, country_profiles["georgia"])
-    return {"success": True, "country_gap_analysis": selected_data}

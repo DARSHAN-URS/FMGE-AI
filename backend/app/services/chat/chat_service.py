@@ -33,6 +33,14 @@ class ChatService:
             self.client = AsyncOpenAI(api_key=api_key) if api_key else None
 
 
+    def ensure_configured(self) -> None:
+        """Raises HTTP 503 if no AI key is configured before starting a stream."""
+        if not self.client:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Aura AI Chat service is not configured on the server.",
+            )
+
     def _approximate_tokens(self, text: str) -> int:
         """
         Quick helper to approximate token usage (approx. 4 characters per token).
@@ -56,9 +64,10 @@ class ChatService:
         and yields response chunks in real-time. Logs token usage at the end.
         """
         if not self.client:
-            logger.error("OPENAI_API_KEY is not configured in the environment.")
-            yield "Error: OPENAI_API_KEY is not configured on the server. Please add it to your backend .env file to enable Aura AI."
-            return
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Aura AI Chat service is not configured on the server.",
+            )
 
         try:
             # 1. Fetch system prompt
@@ -158,4 +167,4 @@ class ChatService:
 
         except Exception as e:
             logger.error(f"OpenAI Chat completion streaming error: {str(e)}")
-            yield f"\n[AI Service Error]: Failed to generate response from OpenAI. Details: {str(e)}"
+            raise RuntimeError(f"AI Chat upstream error: {str(e)}")

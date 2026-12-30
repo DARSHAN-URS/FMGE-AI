@@ -851,17 +851,13 @@ def seed_knowledge_data(db: Session):
 # ============================================================
 
 def generate_article_with_ai(topic: str, category_slug: str, country: str | None, db: Session) -> dict:
-    """Generates a full article using GPT-4o and stores as draft."""
-    try:
-        from openai import OpenAI
-        from ..config import settings
+    """Generates a full article using live AI and stores as draft."""
+    from fastapi import HTTPException, status
+    from .openai_service import parse_ai_json, require_ai_client
 
-        if not settings.openai_api_key:
-            return {"error": "OpenAI API key not configured"}
+    client = require_ai_client("AI Knowledge Article Generator")
 
-        client = OpenAI(api_key=settings.openai_api_key)
-
-        prompt = f"""You are an expert global career content writer for Aura Routes AI, India's leading AI study abroad platform.
+    prompt = f"""You are an expert global career content writer for Aura Routes AI, India's leading AI study abroad platform.
 
 Write a comprehensive, SEO-optimised article about: "{topic}"
 Category: {category_slug}
@@ -898,6 +894,7 @@ Return a JSON object with:
 
 Write minimum 2000 words of actual content. Include real data, statistics, and actionable advice. No placeholders."""
 
+    try:
         response = client.chat.completions.create(
             model="gpt-4o",
             messages=[{"role": "user", "content": prompt}],
@@ -906,10 +903,8 @@ Write minimum 2000 words of actual content. Include real data, statistics, and a
             response_format={"type": "json_object"}
         )
 
-        import json
-        content = json.loads(response.choices[0].message.content)
+        content = parse_ai_json(response.choices[0].message.content)
 
-        # Store as draft
         draft = KCAIGeneratedDraft(
             topic=topic,
             category_slug=category_slug,
@@ -924,50 +919,48 @@ Write minimum 2000 words of actual content. Include real data, statistics, and a
         db.refresh(draft)
 
         return {"draft_id": draft.id, "content": content}
-
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"AI article generation failed: {str(e)}")
-        return {"error": str(e)}
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI article generation failed: {str(e)}"
+        )
 
 
 def ask_ai_about_article(article_title: str, article_excerpt: str, article_content: list, question: str, mode: str) -> str:
     """
-    Answers a question about an article using GPT-4o-mini.
-    Modes: summarize | explain | checklist | compare | custom
+    Answers a question about an article using live AI. Fails explicitly with HTTP 503/502 when unavailable.
     """
-    try:
-        from openai import OpenAI
-        from ..config import settings
+    from fastapi import HTTPException, status
+    from .openai_service import require_ai_client
 
-        if not settings.openai_api_key:
-            return "AI features require an OpenAI API key. Please contact support."
+    client = require_ai_client("Knowledge Center AI Assistant")
 
-        client = OpenAI(api_key=settings.openai_api_key)
+    text_content = []
+    for block in (article_content or []):
+        if block.get("type") == "paragraph":
+            text_content.append(block.get("text", ""))
+        elif block.get("type") == "heading":
+            text_content.append(f"\n## {block.get('text', '')}\n")
+        elif block.get("type") in ("tip", "warning", "callout"):
+            text_content.append(f"[{block.get('type').upper()}] {block.get('title', '')}: {block.get('text', '')}")
+        elif block.get("type") == "list":
+            items = block.get("items", [])
+            text_content.append(f"{block.get('title', '')}:\n" + "\n".join(f"- {i}" for i in items))
 
-        # Extract text from content blocks
-        text_content = []
-        for block in (article_content or []):
-            if block.get("type") == "paragraph":
-                text_content.append(block.get("text", ""))
-            elif block.get("type") == "heading":
-                text_content.append(f"\n## {block.get('text', '')}\n")
-            elif block.get("type") in ("tip", "warning", "callout"):
-                text_content.append(f"[{block.get('type').upper()}] {block.get('title', '')}: {block.get('text', '')}")
-            elif block.get("type") == "list":
-                items = block.get("items", [])
-                text_content.append(f"{block.get('title', '')}:\n" + "\n".join(f"- {i}" for i in items))
+    article_text = "\n".join(text_content)[:8000]
 
-        article_text = "\n".join(text_content)[:8000]  # Limit context
+    mode_prompts = {
+        "summarize": "Summarise this article in 3 clear, concise bullet points that capture the most important takeaways.",
+        "explain": "Explain the key concepts in this article in simple language that a high school student can understand.",
+        "checklist": "Extract a practical action checklist from this article. Format as numbered steps the reader should take.",
+        "compare": f"Based on this article, {question}",
+        "custom": question,
+    }
 
-        mode_prompts = {
-            "summarize": "Summarise this article in 3 clear, concise bullet points that capture the most important takeaways.",
-            "explain": "Explain the key concepts in this article in simple language that a high school student can understand.",
-            "checklist": "Extract a practical action checklist from this article. Format as numbered steps the reader should take.",
-            "compare": f"Based on this article, {question}",
-            "custom": question,
-        }
-
-        system_prompt = f"""You are Aura AI, an expert global career partner assistant for Aura Routes AI. 
+    system_prompt = f"""You are Aura AI, an expert global career partner assistant for Aura Routes AI.
 You are helping a student understand an article titled: "{article_title}"
 
 Article Summary: {article_excerpt}
@@ -975,11 +968,12 @@ Article Summary: {article_excerpt}
 Full Article Content:
 {article_text}
 
-Answer in a helpful, conversational tone. Be specific and cite information from the article. 
+Answer in a helpful, conversational tone. Be specific and cite information from the article.
 Keep response under 400 words unless a detailed checklist is requested."""
 
-        user_message = mode_prompts.get(mode, question)
+    user_message = mode_prompts.get(mode, question)
 
+    try:
         response = client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[
@@ -989,12 +983,18 @@ Keep response under 400 words unless a detailed checklist is requested."""
             max_tokens=600,
             temperature=0.7
         )
-
-        return response.choices[0].message.content.strip()
-
+        content = response.choices[0].message.content
+        if not content:
+            raise ValueError("AI assistant returned an empty response.")
+        return content.strip()
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"AI article assistant failed: {str(e)}")
-        return "I'm having trouble connecting to AI right now. Please try again in a moment."
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI article assistant failed: {str(e)}"
+        )
 
 
 def get_personalized_articles(user_id: str, preferred_country: str | None, preferred_course: str | None, db: Session, limit: int = 6) -> list:

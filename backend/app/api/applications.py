@@ -5,7 +5,7 @@ from sqlalchemy import desc
 from typing import List, Optional
 
 from ..database import get_db
-from ..auth import get_current_user
+from ..auth import get_current_user, require_user_id
 from ..models import (
     Application,
     ApplicationTask,
@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["applications"])
 
 
+@router.post("/api/applications", response_model=ApplicationResponse, status_code=status.HTTP_201_CREATED)
 def create_application(
     payload: ApplicationCreate,
     db: Session = Depends(get_db),
@@ -40,9 +41,7 @@ def create_application(
     """
     Creates a new university application pipeline record and sets up default task items.
     """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    user_id = current_user.get("sub")
+    user_id = require_user_id(current_user)
     try:
         app_rec = Application(
             user_id=user_id,

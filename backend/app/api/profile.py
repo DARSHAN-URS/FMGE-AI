@@ -603,16 +603,6 @@ def get_user_settings(
             "connected_at": acc.connected_at
         } for acc in accounts
     ]
-    # Always include Google connected account as a default mock for development if nothing exists
-    if not accounts_data:
-        accounts_data = [
-            {
-                "provider": "google",
-                "provider_user_id": current_user.get("sub") or "google-id-12345",
-                "email": current_user.get("email") or "student@auraroutes.com",
-                "connected_at": datetime.utcnow()
-            }
-        ]
 
     # Languages preference
     lang = profile.language_preferences
@@ -636,17 +626,13 @@ def get_user_settings(
         "application": notif.application if notif else True
     }
 
-    # Security settings
+    # Security settings (real stored records only, zero fabricated localhost logs)
     sec = profile.security_settings
     security_data = {
         "two_factor_enabled": sec.two_factor_enabled if sec else False,
         "two_factor_method": sec.two_factor_method if sec else "email",
-        "login_history": sec.login_history if (sec and sec.login_history) else [
-            {"timestamp": datetime.utcnow().isoformat(), "ip": "127.0.0.1", "device": "Chrome Desktop (Current Session)"}
-        ],
-        "active_sessions": sec.active_sessions if (sec and sec.active_sessions) else [
-            {"session_id": "current", "ip": "127.0.0.1", "device": "Chrome Windows", "expires_at": "30 days"}
-        ]
+        "login_history": (sec.login_history or []) if sec else [],
+        "active_sessions": (sec.active_sessions or []) if sec else []
     }
 
     # Default Theme appearance settings
@@ -712,7 +698,7 @@ def update_user_settings(
             user_setting.language = appearance.theme.capitalize()
 
     db.commit()
-    return {"status": "success", "message": "Settings updated successfully."}
+    return get_user_settings(db=db, current_user=current_user)
 
 
 @router.post("/api/profile/export")

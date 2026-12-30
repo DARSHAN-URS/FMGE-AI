@@ -1,84 +1,119 @@
 "use client";
 
-import React, { useState } from "react";
-import Link from "next/link";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Stethoscope, CheckCircle2, ArrowRight, ArrowLeft, Brain, Sparkles, Award, Shield, Check } from "lucide-react";
+import { CheckCircle2, ArrowRight, ArrowLeft, AlertCircle } from "lucide-react";
+import { authenticatedFetch } from "@/lib/api";
 
-const allSubjects = [
+const ALL_SUBJECTS = [
   "Anatomy", "Physiology", "Biochemistry", "Pathology", "Microbiology",
-  "Pharmacology", "Forensic Medicine (FMT)", "Community Medicine (PSM)",
+  "Pharmacology", "Forensic Medicine", "Community Medicine",
   "General Medicine", "General Surgery", "Obstetrics & Gynecology",
   "Pediatrics", "Orthopedics", "Ophthalmology", "ENT", "Dermatology",
-  "Psychiatry", "Radiology", "Anesthesiology"
+  "Psychiatry", "Radiology", "Anesthesia"
 ];
 
-const sampleDiagnosticQs = [
-  {
-    id: 1,
-    subject: "General Medicine",
-    q: "A 55-year-old male presents with sudden severe tearing chest pain radiating to the back with unequal radial pulses. Diagnosis?",
-    options: ["Myocardial Infarction", "Aortic Dissection", "Pulmonary Embolism", "Pneumothorax"],
-    correct: 1
-  },
-  {
-    id: 2,
-    subject: "Pharmacology",
-    q: "Which anti-hypertensive drug is contraindicated in pregnancy due to risk of fetal renal dysgenesis?",
-    options: ["Labetalol", "Methyldopa", "Enalapril (ACEi)", "Nifedipine"],
-    correct: 2
-  },
-  {
-    id: 3,
-    subject: "Pathology",
-    q: "Reed-Sternberg cells with 'owl-eye' nucleoli are pathognomonic histological findings in:",
-    options: ["Non-Hodgkin Lymphoma", "Hodgkin Lymphoma", "Multiple Myeloma", "Burkitt Lymphoma"],
-    correct: 1
-  }
-];
+interface DiagnosticQuestion {
+  id: number;
+  subject: string;
+  question_stem: string;
+  options: string[];
+}
 
 export default function OnboardingPage() {
   const router = useRouter();
   const [step, setStep] = useState(1);
 
-  // Step 1 State
   const [targetExam, setTargetExam] = useState("FMGE Dec 2026");
-  const [medicalCollege, setMedicalCollege] = useState("Kursk State Medical University");
-  const [country, setCountry] = useState("Russia");
-
-  // Step 2 State
+  const [medicalCollege, setMedicalCollege] = useState("");
+  const [country, setCountry] = useState("");
   const [studyStatus, setStudyStatus] = useState("Intermediate");
-  const [dailyHours, setDailyHours] = useState("2–4 Hours");
+  const [dailyHours, setDailyHours] = useState("2-4 Hours");
   const [studyMode, setStudyMode] = useState("AI Tutor & QBank");
+  const [weakSubjects, setWeakSubjects] = useState<string[]>([]);
+  const [strongSubjects, setStrongSubjects] = useState<string[]>([]);
 
-  // Step 3 State
-  const [weakSubjects, setWeakSubjects] = useState<string[]>(["Pharmacology", "Community Medicine (PSM)"]);
-  const [strongSubjects, setStrongSubjects] = useState<string[]>(["General Medicine", "Anatomy"]);
-
-  // Step 4 State (Diagnostic Test)
+  const [diagnosticQuestions, setDiagnosticQuestions] = useState<DiagnosticQuestion[]>([]);
   const [diagnosticAnswers, setDiagnosticAnswers] = useState<Record<number, number>>({});
-  const [diagnosticSubmitted, setDiagnosticSubmitted] = useState(false);
+  const [diagnosticResult, setDiagnosticResult] = useState<{
+    score: number;
+    total: number;
+    accuracy_pct: number;
+    recommended_plan: string;
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const toggleWeakSubject = (sub: string) => {
-    setWeakSubjects((prev) =>
-      prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]
-    );
+  useEffect(() => {
+    authenticatedFetch("/api/fmge/auth/diagnostic-questions?limit=5")
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((data) => {
+        if (data.success && Array.isArray(data.questions)) {
+          setDiagnosticQuestions(data.questions);
+        }
+      })
+      .catch((err) => setError(err?.message || "Could not load diagnostic assessment questions."));
+  }, []);
+
+  const toggleItem = (list: string[], setList: React.Dispatch<React.SetStateAction<string[]>>, sub: string) => {
+    setList(list.includes(sub) ? list.filter((s) => s !== sub) : [...list, sub]);
   };
 
-  const toggleStrongSubject = (sub: string) => {
-    setStrongSubjects((prev) =>
-      prev.includes(sub) ? prev.filter((s) => s !== sub) : [...prev, sub]
-    );
+  const handleSubmitDiagnostic = async () => {
+    if (Object.keys(diagnosticAnswers).length === 0) {
+      setError("Please select answers for the diagnostic questions first.");
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await authenticatedFetch("/api/fmge/auth/submit-diagnostic", {
+        method: "POST",
+        body: JSON.stringify({ answers: diagnosticAnswers }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Diagnostic grading failed.");
+      setDiagnosticResult({
+        score: data.score,
+        total: data.total,
+        accuracy_pct: data.accuracy_pct,
+        recommended_plan: data.recommended_plan,
+      });
+    } catch (err: any) {
+      setError(err?.message || "Failed to grade diagnostic quiz.");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleFinishOnboarding = () => {
-    router.push("/dashboard");
+  const handleFinishOnboarding = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await authenticatedFetch("/api/fmge/auth/onboarding", {
+        method: "POST",
+        body: JSON.stringify({
+          target_exam: targetExam,
+          medical_college: medicalCollege.trim() || null,
+          country_of_study: country.trim() || null,
+          study_status: studyStatus,
+          daily_study_hours: dailyHours,
+          preferred_study_mode: studyMode,
+          weak_subjects: weakSubjects,
+          strong_subjects: strongSubjects,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to save onboarding preferences.");
+      router.push("/dashboard");
+    } catch (err: any) {
+      setError(err?.message || "Failed to save onboarding profile.");
+      setSaving(false);
+    }
   };
 
   return (
     <div className="min-h-screen pt-28 pb-20 max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-      
-      {/* Progress Bar */}
       <div className="glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -89,265 +124,247 @@ export default function OnboardingPage() {
               {step === 1 && "Step 1: Exam & Medical College"}
               {step === 2 && "Step 2: Study Habits & Schedule"}
               {step === 3 && "Step 3: Weak & Strong Subjects"}
-              {step === 4 && "Step 4: Initial AI Diagnostic Assessment"}
+              {step === 4 && "Step 4: Live Baseline Diagnostic Assessment"}
             </span>
           </div>
           <span className="text-xs font-bold text-teal-600 dark:text-teal-400">Step {step} of 4</span>
         </div>
 
         <div className="w-full bg-slate-200 dark:bg-slate-800 rounded-full h-2">
-          <div
-            className="bg-teal-600 h-2 rounded-full transition-all duration-500"
-            style={{ width: `${(step / 4) * 100}%` }}
-          />
+          <div className="bg-teal-600 h-2 rounded-full transition-all duration-500" style={{ width: `${step * 25}%` }} />
         </div>
       </div>
 
-      {/* Step 1: Target Exam */}
-      {step === 1 && (
-        <div className="glass-panel p-8 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-6 animate-fadeIn">
-          <div>
-            <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white">Target Exam & College</h2>
-            <p className="text-xs text-slate-500">Configure your primary exam objective and medical background.</p>
-          </div>
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
-          <div className="space-y-4">
+      <div className="glass-panel p-8 rounded-3xl border border-slate-200 dark:border-slate-800 space-y-6">
+        {step === 1 && (
+          <div className="space-y-4 text-xs">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">Target Session</label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {["FMGE Dec 2026", "FMGE June 2027", "NExT 2027"].map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setTargetExam(opt)}
-                    className={`p-4 rounded-xl text-xs font-bold border transition-all text-left ${
-                      targetExam === opt
-                        ? "bg-teal-50 dark:bg-teal-950 border-teal-500 text-teal-900 dark:text-teal-200 ring-2 ring-teal-500/20"
-                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
-                    }`}
-                  >
-                    <span>{opt}</span>
-                  </button>
-                ))}
-              </div>
+              <label className="block font-bold mb-1">Target Examination</label>
+              <select
+                value={targetExam}
+                onChange={(e) => setTargetExam(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                <option value="FMGE Dec 2026">FMGE Dec 2026</option>
+                <option value="FMGE June 2027">FMGE June 2027</option>
+                <option value="NMC NExT Step 1">NMC NExT Step 1</option>
+              </select>
             </div>
-
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Medical College</label>
+                <label className="block font-bold mb-1">Medical College / University</label>
                 <input
                   type="text"
                   value={medicalCollege}
                   onChange={(e) => setMedicalCollege(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100"
+                  placeholder="Enter your university name"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                 />
               </div>
-
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Country of Study</label>
+                <label className="block font-bold mb-1">Country of Graduation</label>
                 <input
                   type="text"
                   value={country}
                   onChange={(e) => setCountry(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100"
+                  placeholder="e.g. Georgia, Russia, Philippines"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                 />
               </div>
             </div>
           </div>
+        )}
 
-          <div className="pt-4 flex justify-end">
-            <button
-              onClick={() => setStep(2)}
-              className="px-6 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-xs flex items-center gap-2 shadow-md"
-            >
-              <span>Next: Study Habits</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Step 2: Study Habits */}
-      {step === 2 && (
-        <div className="glass-panel p-8 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-6 animate-fadeIn">
-          <div>
-            <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white">Study Status & Daily Schedule</h2>
-            <p className="text-xs text-slate-500">Helps AI calculate your daily micro-task revision targets.</p>
-          </div>
-
-          <div className="space-y-4">
+        {step === 2 && (
+          <div className="space-y-4 text-xs">
             <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">Current Preparation Level</label>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {["Beginner (0-30%)", "Intermediate (30-70%)", "Advanced (70%+)"].map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setStudyStatus(opt)}
-                    className={`p-3.5 rounded-xl text-xs font-bold border transition-all text-left ${
-                      studyStatus === opt
-                        ? "bg-teal-50 dark:bg-teal-950 border-teal-500 text-teal-900 dark:text-teal-200"
-                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
-                    }`}
-                  >
-                    <span>{opt}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-2">Daily Available Study Time</label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {["< 1 Hour", "1–2 Hours", "2–4 Hours", "4+ Hours"].map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setDailyHours(opt)}
-                    className={`p-3 rounded-xl text-xs font-bold border transition-all text-center ${
-                      dailyHours === opt
-                        ? "bg-teal-600 text-white border-teal-600"
-                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
-                    }`}
-                  >
-                    <span>{opt}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="pt-4 flex items-center justify-between">
-            <button
-              onClick={() => setStep(1)}
-              className="px-5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700"
-            >
-              Back
-            </button>
-            <button
-              onClick={() => setStep(3)}
-              className="px-6 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-xs flex items-center gap-2 shadow-md"
-            >
-              <span>Next: Subject Selection</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Step 3: Subject Selection */}
-      {step === 3 && (
-        <div className="glass-panel p-8 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-6 animate-fadeIn">
-          <div>
-            <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white">Weak & Strong Subjects</h2>
-            <p className="text-xs text-slate-500">Select which of the 19 FMGE medical subjects need priority AI revision.</p>
-          </div>
-
-          <div>
-            <span className="text-xs font-bold text-rose-600 uppercase tracking-wider">Select Weak Subjects (Priority Focus):</span>
-            <div className="flex flex-wrap gap-2 mt-2">
-              {allSubjects.map((sub) => (
-                <button
-                  key={sub}
-                  type="button"
-                  onClick={() => toggleWeakSubject(sub)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
-                    weakSubjects.includes(sub)
-                      ? "bg-rose-500 text-white border-rose-500"
-                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
-                  }`}
-                >
-                  {sub}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="pt-4 flex items-center justify-between">
-            <button
-              onClick={() => setStep(2)}
-              className="px-5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700"
-            >
-              Back
-            </button>
-            <button
-              onClick={() => setStep(4)}
-              className="px-6 py-2.5 rounded-xl bg-teal-600 text-white font-bold text-xs flex items-center gap-2 shadow-md"
-            >
-              <span>Next: Take Diagnostic Quiz</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Step 4: Diagnostic Assessment */}
-      {step === 4 && (
-        <div className="glass-panel p-8 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-6 animate-fadeIn">
-          <div>
-            <h2 className="text-2xl font-extrabold text-slate-900 dark:text-white">Initial AI Diagnostic Assessment</h2>
-            <p className="text-xs text-slate-500">Solve 3 high-yield questions to calibrate your initial FMGE Pass Probability.</p>
-          </div>
-
-          {diagnosticSubmitted ? (
-            <div className="p-6 rounded-2xl bg-teal-50 dark:bg-teal-950/80 border border-teal-200 dark:border-teal-800 text-center space-y-4">
-              <div className="w-14 h-14 rounded-full bg-emerald-500 text-white flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-8 h-8" />
-              </div>
-              <h3 className="font-extrabold text-2xl text-slate-900 dark:text-white">Diagnostic Completed!</h3>
-              <div className="text-sm font-bold text-teal-800 dark:text-teal-200">
-                Initial AI Readiness Score: <span className="text-emerald-600 text-lg">84.5%</span> (Est. 194/300 Marks)
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
-                Your personalized 19-subject study schedule has been generated and loaded into your dashboard.
-              </p>
-              <button
-                onClick={handleFinishOnboarding}
-                className="px-8 py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-lg"
+              <label className="block font-bold mb-1">Current Preparation Stage</label>
+              <select
+                value={studyStatus}
+                onChange={(e) => setStudyStatus(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               >
-                Go to FMGE AI Dashboard
-              </button>
+                <option value="Beginner">First-Time Foundation</option>
+                <option value="Intermediate">Active Revision Phase</option>
+                <option value="Repeat Attempt">Repeater High-Yield Sprint</option>
+              </select>
             </div>
-          ) : (
-            <div className="space-y-6">
-              {sampleDiagnosticQs.map((qItem) => (
-                <div key={qItem.id} className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-teal-600">Question {qItem.id} • {qItem.subject}</span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block font-bold mb-1">Daily Study Hours</label>
+                <select
+                  value={dailyHours}
+                  onChange={(e) => setDailyHours(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="2-4 Hours">2-4 Hours</option>
+                  <option value="4-6 Hours">4-6 Hours</option>
+                  <option value="6-8 Hours">6-8 Hours</option>
+                  <option value="8+ Hours">8+ Hours</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold mb-1">Preferred Study Mode</label>
+                <select
+                  value={studyMode}
+                  onChange={(e) => setStudyMode(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="AI Tutor & QBank">AI Tutor &amp; QBank</option>
+                  <option value="Mock Tests First">Mock Tests First</option>
+                  <option value="Clinical Case Practice">Clinical Case Practice</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {step === 3 && (
+          <div className="space-y-6 text-xs">
+            <div>
+              <h3 className="font-bold text-sm mb-2">Priority Weak Subjects</h3>
+              <div className="flex flex-wrap gap-2">
+                {ALL_SUBJECTS.map((sub) => (
+                  <button
+                    key={sub}
+                    type="button"
+                    onClick={() => toggleItem(weakSubjects, setWeakSubjects, sub)}
+                    className={`px-3 py-1.5 rounded-xl font-bold border ${
+                      weakSubjects.includes(sub)
+                        ? "bg-rose-600 text-white border-rose-600"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {sub}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <h3 className="font-bold text-sm mb-2">Strong Subjects</h3>
+              <div className="flex flex-wrap gap-2">
+                {ALL_SUBJECTS.map((sub) => (
+                  <button
+                    key={sub}
+                    type="button"
+                    onClick={() => toggleItem(strongSubjects, setStrongSubjects, sub)}
+                    className={`px-3 py-1.5 rounded-xl font-bold border ${
+                      strongSubjects.includes(sub)
+                        ? "bg-teal-600 text-white border-teal-600"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {sub}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {step === 4 && (
+          <div className="space-y-5">
+            {diagnosticQuestions.length === 0 ? (
+              <div className="text-xs text-slate-500">Loading database diagnostic items...</div>
+            ) : (
+              diagnosticQuestions.map((q, idx) => (
+                <div key={q.id} className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="text-xs font-bold text-teal-600">
+                    Q{idx + 1} • {q.subject}
                   </div>
-                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200 leading-relaxed">{qItem.q}</p>
-                  <div className="space-y-2">
-                    {qItem.options.map((opt, optIdx) => (
-                      <button
-                        key={optIdx}
-                        type="button"
-                        onClick={() => setDiagnosticAnswers((prev) => ({ ...prev, [qItem.id]: optIdx }))}
-                        className={`w-full text-left p-2.5 rounded-lg text-xs font-medium border transition-all ${
-                          diagnosticAnswers[qItem.id] === optIdx
-                            ? "bg-teal-50 border-teal-500 text-teal-900 dark:bg-teal-950 dark:text-teal-200 font-bold"
-                            : "bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
-                        }`}
-                      >
-                        {opt}
-                      </button>
-                    ))}
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white">{q.question_stem}</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {(q.options || []).map((opt: any, optIdx: number) => {
+                      const optVal = typeof opt === "object" && opt !== null ? opt.id : optIdx;
+                      const optLabel = typeof opt === "object" && opt !== null ? opt.text : opt;
+                      return (
+                        <button
+                          key={optVal}
+                          type="button"
+                          onClick={() => setDiagnosticAnswers((prev) => ({ ...prev, [q.id]: optVal }))}
+                          className={`text-left px-3 py-2 rounded-xl text-xs border ${
+                            diagnosticAnswers[q.id] === optVal
+                              ? "bg-teal-600 text-white border-teal-600"
+                              : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                          }`}
+                        >
+                          {optLabel}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-              ))}
+              ))
+            )}
 
-              <div className="pt-2 flex justify-end">
-                <button
-                  onClick={() => setDiagnosticSubmitted(true)}
-                  className="px-8 py-3 rounded-xl bg-teal-600 text-white font-bold text-xs shadow-lg shadow-teal-600/30"
-                >
-                  Submit Diagnostic & Complete Onboarding
-                </button>
+            {diagnosticQuestions.length > 0 && !diagnosticResult && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSubmitDiagnostic}
+                className="px-5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
+              >
+                {saving ? "Evaluating..." : "Submit Diagnostic Quiz"}
+              </button>
+            )}
+
+            {diagnosticResult && (
+              <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs space-y-1">
+                <div className="font-extrabold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    Baseline Score: {diagnosticResult.score} / {diagnosticResult.total} ({diagnosticResult.accuracy_pct}%)
+                  </span>
+                </div>
+                <div className="text-slate-600 dark:text-slate-300">
+                  Recommended Plan: <strong>{diagnosticResult.recommended_plan}</strong>
+                </div>
               </div>
-            </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            disabled={step === 1}
+            onClick={() => setStep((s) => Math.max(1, s - 1))}
+            className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold disabled:opacity-40 flex items-center gap-1"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+
+          {step < 4 ? (
+            <button
+              type="button"
+              onClick={() => setStep((s) => Math.min(4, s + 1))}
+              className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center gap-1.5"
+            >
+              <span>Next Step</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleFinishOnboarding}
+              className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
+            >
+              <span>{saving ? "Saving..." : "Save & Enter Workspace"}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
           )}
         </div>
-      )}
-
+      </div>
     </div>
   );
 }

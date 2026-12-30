@@ -184,6 +184,8 @@ def evaluate_visa_readiness(
         db.commit()
         db.refresh(db_report)
         return db_report
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Readiness evaluation failed: {str(e)}")
         raise HTTPException(
@@ -247,6 +249,8 @@ def calculate_financial_readiness(
         db.commit()
         db.refresh(db_fin)
         return db_fin
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Financial calculator failed: {str(e)}")
         raise HTTPException(
@@ -304,6 +308,8 @@ def submit_visa_interview_answer(
         db.commit()
         db.refresh(db_int)
         return db_int
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Interview grading failed: {str(e)}")
         raise HTTPException(

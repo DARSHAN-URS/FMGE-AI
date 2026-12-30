@@ -36,7 +36,7 @@ export default function QBankExplorerPage() {
         <div className="glass-panel p-8 rounded-3xl border border-teal-200 dark:border-slate-800 bg-gradient-to-r from-teal-900 via-slate-900 to-slate-950 text-white space-y-4 shadow-2xl">
           <div className="flex items-center gap-2">
             <span className="text-xs font-bold text-teal-300 bg-teal-950 px-3 py-1 rounded-full border border-teal-800">
-              15,000+ NBE Pattern MCQs
+              NBE Pattern Question Bank
             </span>
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight">
@@ -72,7 +72,7 @@ export default function QBankExplorerPage() {
               <Sparkles className="w-5 h-5" />
             </div>
             <h3 className="font-bold text-base text-slate-900 dark:text-white">AI Weak Topic Focus</h3>
-            <p className="text-xs text-slate-500">Automatically builds a practice set focusing on your lowest accuracy subjects (Pharmacology & PSM).</p>
+            <p className="text-xs text-slate-500">Builds a targeted practice set prioritizing lower-accuracy areas from your history.</p>
             <Link href="/qbank/session?mode=weak" className="inline-flex items-center gap-1 text-xs font-bold text-teal-600 hover:underline pt-1">
               <span>Start Weak Area Practice</span>
               <ChevronRight className="w-4 h-4" />
@@ -84,7 +84,7 @@ export default function QBankExplorerPage() {
               <AlertTriangle className="w-5 h-5" />
             </div>
             <h3 className="font-bold text-base text-slate-900 dark:text-white">Incorrect Questions Review</h3>
-            <p className="text-xs text-slate-500">Re-attempt 340 questions you previously answered incorrectly across Grand Tests.</p>
+            <p className="text-xs text-slate-500">Re-attempt questions you previously missed across QBank and Mock assessments.</p>
             <Link href="/qbank/session?mode=incorrect" className="inline-flex items-center gap-1 text-xs font-bold text-amber-600 hover:underline pt-1">
               <span>Review Incorrect MCQs</span>
               <ChevronRight className="w-4 h-4" />
@@ -96,7 +96,7 @@ export default function QBankExplorerPage() {
               <Layers className="w-5 h-5" />
             </div>
             <h3 className="font-bold text-base text-slate-900 dark:text-white">Image-Based Questions (IBQs)</h3>
-            <p className="text-xs text-slate-500">Dedicated practice set for 4,500+ Radiology X-rays, CT/MRI scans, and Pathology slides.</p>
+            <p className="text-xs text-slate-500">Dedicated image-based vignette practice for Radiology X-rays, CT scans, and Pathology slides.</p>
             <Link href="/qbank/session?mode=ibq" className="inline-flex items-center gap-1 text-xs font-bold text-indigo-600 hover:underline pt-1">
               <span>Practice IBQ Bank</span>
               <ChevronRight className="w-4 h-4" />

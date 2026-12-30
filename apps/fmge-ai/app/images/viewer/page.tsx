@@ -1,224 +1,259 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { SidebarLayout } from "@/components/dashboard/SidebarLayout";
-import {
-  ZoomIn, ZoomOut, RotateCcw, Eye, Sparkles, CheckCircle2, ArrowLeft,
-  Sliders, Maximize2, Layers, Move, Square, Check
-} from "lucide-react";
+import { ZoomIn, ZoomOut, ArrowLeft, Layers, CheckCircle2, AlertCircle } from "lucide-react";
+import { authenticatedFetch } from "@/lib/api";
 
-export default function PACSViewerPage() {
+function PACSViewerContent() {
+  const searchParams = useSearchParams();
+  const imageId = searchParams.get("id") || "img-101";
+
+  const [imageData, setImageData] = useState<any>(null);
   const [zoomScale, setZoomScale] = useState(1);
   const [contrast, setContrast] = useState(100);
-  const [brightness, setBrightness] = useState(100);
-  const [showLabels, setShowLabels] = useState(true);
-  const [activeTool, setActiveTool] = useState<"pointer" | "box" | "arrow">("pointer");
-  const [annotationSaved, setAnnotationSaved] = useState(false);
+  const [showOverlay, setShowOverlay] = useState(false);
 
-  const sampleImage = {
-    title: "Chest X-Ray PA View: Right Tension Pneumothorax",
-    modality: "Radiology • Chest X-Ray (PA View)",
-    url: "https://images.unsplash.com/photo-1516549655169-df83a0774514?w=800&auto=format&fit=crop&q=80",
-    dicom: {
-      position: "Erect PA",
-      kvp: "120 kV",
-      exposure: "15 ms"
-    },
-    findings: {
-      summary: "Complete collapse of the right lung with a hyperlucent right hemithorax devoid of vascular markings and mediastinal shift to the contralateral side.",
-      normal: "Left lung field, ribs, diaphragm, cardiac silhouette.",
-      abnormal: "Visceral pleural line, right hyperlucent pleural space, tracheal shift to left.",
-      diagnosis: "Right Tension Pneumothorax",
-      fmge_tip: "Immediate management: Needle thoracostomy in 2nd intercostal space (mid-clavicular line) followed by ICD insertion."
+  const [label, setLabel] = useState("");
+  const [boxX, setBoxX] = useState(25);
+  const [boxY, setBoxY] = useState(20);
+  const [boxW, setBoxW] = useState(40);
+  const [boxH, setBoxH] = useState(45);
+
+  const [annotationResult, setAnnotationResult] = useState<{
+    accuracy_pct: number;
+    iou_pct: number;
+    feedback: string;
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    authenticatedFetch(`/api/fmge/images/${encodeURIComponent(imageId)}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Image case not found.");
+        setImageData(data.image);
+      })
+      .catch((err) => setError(err?.message || "Failed to load PACS image."))
+      .finally(() => setLoading(false));
+  }, [imageId]);
+
+  const handleSaveAnnotation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!imageData) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await authenticatedFetch(`/api/fmge/images/${encodeURIComponent(imageData.id)}/annotate`, {
+        method: "POST",
+        body: JSON.stringify({
+          x: boxX,
+          y: boxY,
+          width: boxW,
+          height: boxH,
+          label: label.trim() || "Primary Finding",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to grade annotation.");
+      setAnnotationResult({
+        accuracy_pct: data.accuracy_pct,
+        iou_pct: data.iou_pct,
+        feedback: data.feedback,
+      });
+      setShowOverlay(true);
+    } catch (err: any) {
+      setError(err?.message || "Annotation submission failed.");
+    } finally {
+      setSubmitting(false);
     }
-  };
-
-  const handleSaveAnnotation = () => {
-    setAnnotationSaved(true);
-    setTimeout(() => setAnnotationSaved(false), 3000);
   };
 
   return (
     <SidebarLayout>
       <div className="space-y-6 max-w-7xl">
-        
-        {/* Top Control Bar */}
-        <div className="glass-panel p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="glass-panel p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <Link href="/images" className="p-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:text-teal-600">
               <ArrowLeft className="w-4 h-4" />
             </Link>
             <div>
-              <h1 className="font-extrabold text-base text-slate-900 dark:text-white">{sampleImage.title}</h1>
-              <p className="text-xs text-slate-500">{sampleImage.modality} • Position: {sampleImage.dicom.position}</p>
+              <h1 className="font-extrabold text-base text-slate-900 dark:text-white">
+                {imageData?.title || "Educational PACS Workstation"}
+              </h1>
+              <p className="text-xs text-slate-500">
+                {imageData ? `${imageData.domain} • ${imageData.modality}` : "Loading metadata..."}
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowLabels(!showLabels)}
-              className={`px-3 py-1.5 rounded-xl border text-xs font-bold transition-all ${
-                showLabels ? "bg-teal-600 text-white shadow" : "bg-white dark:bg-slate-900 border-slate-200 text-slate-600"
-              }`}
-            >
-              Label Overlays
-            </button>
-
-            <Link
-              href="/images/compare"
-              className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1"
-            >
-              <Layers className="w-4 h-4 text-teal-600" />
-              <span>Compare Pair</span>
-            </Link>
-          </div>
+          <Link
+            href="/images/compare"
+            className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-bold flex items-center gap-1"
+          >
+            <Layers className="w-4 h-4 text-teal-600" />
+            <span>Compare Pair</span>
+          </Link>
         </div>
 
-        {/* Split Screen PACS Workstation */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          
-          {/* Left Column: PACS Educational DICOM Viewer & Annotation Toolbar */}
-          <div className="lg:col-span-7 glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
-            
-            {/* Viewer Controls Toolbar */}
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 text-white text-xs">
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setZoomScale((s) => Math.min(s + 0.3, 3))}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700"
-                  title="Zoom In"
-                >
-                  <ZoomIn className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => setZoomScale((s) => Math.max(s - 0.3, 0.8))}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700"
-                  title="Zoom Out"
-                >
-                  <ZoomOut className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => {
-                    setZoomScale(1);
-                    setContrast(100);
-                    setBrightness(100);
-                  }}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700"
-                  title="Reset DICOM View"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                </button>
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {loading || !imageData ? (
+          <div className="text-xs text-slate-500">{loading ? "Loading image..." : "Image unavailable."}</div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-7 glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900 text-white text-xs">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((s) => Math.min(s + 0.25, 2.5))}
+                    className="p-1.5 rounded bg-slate-800 hover:bg-slate-700"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomScale((s) => Math.max(s - 0.25, 0.75))}
+                    className="p-1.5 rounded bg-slate-800 hover:bg-slate-700"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span>Contrast:</span>
+                  <input
+                    type="range"
+                    min={60}
+                    max={180}
+                    value={contrast}
+                    onChange={(e) => setContrast(Number(e.target.value))}
+                  />
+                </div>
               </div>
 
-              {/* Annotation Tools */}
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10px] text-slate-400 font-bold uppercase mr-1">Tools:</span>
-                <button
-                  onClick={() => setActiveTool("pointer")}
-                  className={`p-1.5 rounded text-[11px] font-bold ${activeTool === "pointer" ? "bg-teal-600 text-white" : "bg-slate-800 text-slate-300"}`}
-                >
-                  Pointer
-                </button>
-                <button
-                  onClick={() => setActiveTool("box")}
-                  className={`p-1.5 rounded text-[11px] font-bold ${activeTool === "box" ? "bg-teal-600 text-white" : "bg-slate-800 text-slate-300"}`}
-                >
-                  Lesion Box
-                </button>
+              <div className="relative overflow-hidden rounded-xl bg-slate-950 h-80 flex items-center justify-center">
+                <img
+                  src={imageData.image_url}
+                  alt={imageData.title}
+                  style={{
+                    transform: `scale(${zoomScale})`,
+                    filter: `contrast(${contrast}%)`,
+                  }}
+                  className="max-h-80 object-contain transition-transform"
+                />
+                <div
+                  style={{
+                    left: `${boxX}%`,
+                    top: `${boxY}%`,
+                    width: `${boxW}%`,
+                    height: `${boxH}%`,
+                  }}
+                  className="absolute border-2 border-teal-400 bg-teal-400/10 pointer-events-none"
+                />
+                {showOverlay && imageData.target_box && (
+                  <div
+                    style={{
+                      left: `${imageData.target_box.x}%`,
+                      top: `${imageData.target_box.y}%`,
+                      width: `${imageData.target_box.width}%`,
+                      height: `${imageData.target_box.height}%`,
+                    }}
+                    className="absolute border-2 border-emerald-400 border-dashed pointer-events-none"
+                  />
+                )}
               </div>
             </div>
 
-            {/* PACS Image Frame */}
-            <div className="relative rounded-2xl overflow-hidden bg-slate-950 min-h-[380px] flex items-center justify-center border border-slate-800 p-4">
-              <img
-                src={sampleImage.url}
-                alt={sampleImage.title}
-                style={{
-                  transform: `scale(${zoomScale})`,
-                  filter: `contrast(${contrast}%) brightness(${brightness}%)`,
-                  transition: "transform 0.2s ease, filter 0.2s ease"
-                }}
-                className="max-h-[50vh] object-contain rounded"
-              />
+            <div className="lg:col-span-5 glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-5 text-xs">
+              <form onSubmit={handleSaveAnnotation} className="space-y-3">
+                <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">Submit Lesion Localization</h3>
+                <div>
+                  <label className="block font-bold mb-1">Diagnostic Finding Label</label>
+                  <input
+                    type="text"
+                    required
+                    value={label}
+                    onChange={(e) => setLabel(e.target.value)}
+                    placeholder="e.g. Right Tension Pneumothorax"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block">
+                    <span className="font-bold">Box X (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={95}
+                      value={boxX}
+                      onChange={(e) => setBoxX(Number(e.target.value))}
+                      className="w-full mt-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-bold">Box Y (%)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={95}
+                      value={boxY}
+                      onChange={(e) => setBoxY(Number(e.target.value))}
+                      className="w-full mt-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    />
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold"
+                >
+                  {submitting ? "Evaluating IoU..." : "Submit & Grade Localization"}
+                </button>
+              </form>
 
-              {/* Simulated Label Overlays */}
-              {showLabels && (
-                <div className="absolute top-4 left-4 p-2 rounded bg-slate-950/80 border border-teal-500/50 text-[10px] font-bold text-teal-400 pointer-events-none">
-                  ← Tracheal & Mediastinal Shift to Left
+              {annotationResult && (
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 space-y-1.5">
+                  <div className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      Accuracy: {annotationResult.accuracy_pct}% (IoU {annotationResult.iou_pct}%)
+                    </span>
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300">{annotationResult.feedback}</p>
+                </div>
+              )}
+
+              {imageData.visual_findings?.summary && (
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="font-bold text-slate-900 dark:text-white">Reference Radiologic Findings</div>
+                  <p className="text-slate-600 dark:text-slate-300">{imageData.visual_findings.summary}</p>
+                  {imageData.visual_findings.fmge_tip && (
+                    <p className="text-teal-600 font-semibold">{imageData.visual_findings.fmge_tip}</p>
+                  )}
                 </div>
               )}
             </div>
-
-            {/* Sliders Bar */}
-            <div className="grid grid-cols-2 gap-4 text-xs text-slate-500 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div>
-                <span>Contrast: {contrast}%</span>
-                <input
-                  type="range"
-                  min="50"
-                  max="180"
-                  value={contrast}
-                  onChange={(e) => setContrast(Number(e.target.value))}
-                  className="w-full accent-teal-600 cursor-pointer"
-                />
-              </div>
-
-              <div>
-                <span>Brightness: {brightness}%</span>
-                <input
-                  type="range"
-                  min="50"
-                  max="150"
-                  value={brightness}
-                  onChange={(e) => setBrightness(Number(e.target.value))}
-                  className="w-full accent-teal-600 cursor-pointer"
-                />
-              </div>
-            </div>
-
-            <div className="pt-2 flex justify-end">
-              <button
-                onClick={handleSaveAnnotation}
-                className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow"
-              >
-                {annotationSaved ? "Annotation Saved!" : "Submit Lesion Annotation"}
-              </button>
-            </div>
-
           </div>
-
-          {/* Right Column: AI Visual Findings & Rationale Panel */}
-          <div className="lg:col-span-5 glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
-            
-            <div className="flex items-center gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-              <Sparkles className="w-5 h-5 text-teal-600" />
-              <h3 className="font-extrabold text-base text-slate-900 dark:text-white">AI Visual Diagnostic Analysis</h3>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 text-emerald-900 dark:text-emerald-200 font-bold">
-                Primary Diagnosis: {sampleImage.findings.diagnosis}
-              </div>
-
-              <div>
-                <h4 className="font-bold text-slate-900 dark:text-white">Key Diagnostic Findings:</h4>
-                <p className="text-slate-600 dark:text-slate-300 leading-relaxed mt-1">
-                  {sampleImage.findings.summary}
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-teal-50 dark:bg-teal-950/80 border border-teal-200 text-teal-900 dark:text-teal-200">
-                <span className="font-bold block text-teal-800 dark:text-teal-300 mb-0.5">FMGE High-Yield Exam Tip:</span>
-                {sampleImage.findings.fmge_tip}
-              </div>
-            </div>
-
-          </div>
-
-        </div>
-
+        )}
       </div>
     </SidebarLayout>
+  );
+}
+
+export default function PACSViewerPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-xs text-slate-500">Loading PACS Viewer...</div>}>
+      <PACSViewerContent />
+    </Suspense>
   );
 }

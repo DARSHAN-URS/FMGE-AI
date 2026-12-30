@@ -1,134 +1,255 @@
-"""
-FMGE AI — Achievements, Certificates, Portfolio & Career Progression API Router
-================================================================================
-Provides dynamic endpoints for XP level progression (Level 4 Clinician), digital trophy cabinet & badges,
-verifiable digital certificates, public certificate verification portal (QR code validated),
-professional student learning portfolio, and exportable PDF packages.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
-from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
-import time
+from datetime import datetime
+import json
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from ...database import get_db
+from ...models_fmge import (
+    FMGECertificate,
+    FMGEClinicalSession,
+    FMGEImageAnnotation,
+    FMGEMockSession,
+    FMGEQuestionAttempt,
+    FMGEUserProfile,
+)
+from .fmge_auth import get_fmge_current_user
 
 fmge_achievements_router = APIRouter(prefix="/achievements", tags=["FMGE AI Achievements & Certificates"])
 
-# ── Overview & XP Level Endpoint ────────────────────────────────────
 
-@fmge_achievements_router.get("/overview")
-async def get_achievements_overview():
-    """Returns XP level progression, digital trophy cabinet, and active challenges."""
-    return {
-        "success": True,
-        "gamification": {
-            "current_level": "Level 4 – Clinician",
-            "current_xp": 4250,
-            "next_level_xp": 5000,
-            "level_pct": 85.0,
-            "next_level_name": "Level 5 – Medical Expert",
-            "study_streak_days": 7,
-            "global_rank": 3
+def _compute_real_progression(db: Session, user: FMGEUserProfile):
+    attempts = db.query(FMGEQuestionAttempt).filter(FMGEQuestionAttempt.user_id == user.id).all()
+    completed_mocks = (
+        db.query(FMGEMockSession)
+        .filter(FMGEMockSession.user_id == user.id, FMGEMockSession.status == "completed")
+        .all()
+    )
+    passed_mocks = [m for m in completed_mocks if m.passed]
+    completed_cases = (
+        db.query(FMGEClinicalSession)
+        .filter(FMGEClinicalSession.user_id == user.id, FMGEClinicalSession.status == "completed")
+        .count()
+    )
+    annotations = (
+        db.query(FMGEImageAnnotation)
+        .filter(FMGEImageAnnotation.user_id == user.id)
+        .count()
+    )
+
+    xp = (
+        len(attempts) * 10
+        + len(completed_mocks) * 150
+        + len(passed_mocks) * 200
+        + completed_cases * 100
+        + annotations * 40
+    )
+    level = max(1, (xp // 1000) + 1)
+    level_names = {
+        1: "Medical Intern",
+        2: "Clinical Resident",
+        3: "Senior House Officer",
+        4: "FMGE Specialist",
+        5: "NBE Top Performer",
+    }
+    level_name = level_names.get(min(level, 5), "NBE Distinction Scholar")
+
+    badges = [
+        {
+            "id": "b-first-mock",
+            "name": "First NBE Mock",
+            "desc": "Complete your first timed FMGE Mock Test",
+            "category": "Mock Tests",
+            "unlocked": len(completed_mocks) >= 1,
+            "xp": 150,
         },
-        "trophy_cabinet": [
-            {"id": "b1", "name": "First NBE Mock", "desc": "Completed your first 300-Q NBE Grand Test", "category": "Mock Tests", "unlocked": True, "unlocked_at": "2026-07-10", "xp_reward": 100},
-            {"id": "b2", "name": "1,000 Questions Solved", "desc": "Crossed 1,000 practice MCQs in QBank", "category": "QBank", "unlocked": True, "unlocked_at": "2026-07-18", "xp_reward": 150},
-            {"id": "b3", "name": "7-Day Study Streak", "desc": "Studied continuously for 7 days without missing a target", "category": "Consistency", "unlocked": True, "unlocked_at": "2026-07-28", "xp_reward": 75},
-            {"id": "b4", "name": "Clinical Case Expert", "desc": "Solved 10 EMR virtual patient encounters with 90%+ reasoning", "category": "Clinical", "unlocked": True, "unlocked_at": "2026-07-30", "xp_reward": 200},
-            {"id": "b5", "name": "Radiology & ECG Master", "desc": "Completed 50 Radiology X-Ray & ECG visual diagnoses", "category": "Image Lab", "unlocked": True, "unlocked_at": "2026-07-31", "xp_reward": 150},
-            {"id": "b6", "name": "NBE Top Performer (90%+)", "desc": "Scored over 90% accuracy in a full Grand Test", "category": "Mock Tests", "unlocked": False, "unlocked_at": None, "xp_reward": 500}
-        ],
-        "active_challenges": [
-            {"id": "ch-1", "title": "Daily 20-Q Challenge", "reward": "50 XP", "progress": "20 / 20", "completed": True},
-            {"id": "ch-2", "title": "Weekly Clinical Star", "reward": "150 XP", "progress": "3 / 5 Cases", "completed": False}
-        ]
+        {
+            "id": "b-qbank-100",
+            "name": "100 Questions Solved",
+            "desc": "Answer 100 practice MCQs in the QBank",
+            "category": "QBank",
+            "unlocked": len(attempts) >= 100,
+            "xp": 200,
+        },
+        {
+            "id": "b-mock-pass",
+            "name": "Cutoff Qualifier",
+            "desc": "Pass an NBE Mock Simulation (>= 50% score)",
+            "category": "Mock Tests",
+            "unlocked": len(passed_mocks) >= 1,
+            "xp": 300,
+        },
+        {
+            "id": "b-clinical-case",
+            "name": "Virtual Clinician",
+            "desc": "Complete 3 AI Virtual Patient encounters",
+            "category": "Clinical",
+            "unlocked": completed_cases >= 3,
+            "xp": 250,
+        },
+        {
+            "id": "b-image-lab",
+            "name": "Imaging Diagnostician",
+            "desc": "Submit 5 bounding-box image annotations",
+            "category": "Image Lab",
+            "unlocked": annotations >= 5,
+            "xp": 200,
+        },
+        {
+            "id": "b-high-accuracy",
+            "name": "90% Mock Accuracy",
+            "desc": "Score >= 90% in a completed mock exam",
+            "category": "Mock Tests",
+            "unlocked": any(
+                (m.calculated_score / max(m.max_marks or 1, 1)) >= 0.9 for m in completed_mocks
+            ),
+            "xp": 500,
+        },
+    ]
+
+    # Issue verified database certificate once user actually passes a mock test
+    if passed_mocks:
+        existing_cert = (
+            db.query(FMGECertificate)
+            .filter(
+                FMGECertificate.user_id == user.id,
+                FMGECertificate.title == "FMGE CBT Readiness Qualifier Certificate",
+            )
+            .first()
+        )
+        if not existing_cert:
+            db.add(
+                FMGECertificate(
+                    id=f"CERT-FMGE-{uuid.uuid4().hex[:8].upper()}",
+                    user_id=user.id,
+                    title="FMGE CBT Readiness Qualifier Certificate",
+                    issuer="FMGE AI Academic Council",
+                    student_name=user.full_name,
+                    issue_date=datetime.utcnow().strftime("%Y-%m-%d"),
+                    status="Verified & Active",
+                )
+            )
+            db.commit()
+
+    return {
+        "xp": xp,
+        "level": level,
+        "level_name": level_name,
+        "next_level_xp": level * 1000,
+        "badges": badges,
+        "stats": {
+            "questions_solved": len(attempts),
+            "mocks_completed": len(completed_mocks),
+            "mocks_passed": len(passed_mocks),
+            "clinical_cases_completed": completed_cases,
+            "image_annotations": annotations,
+        },
     }
 
 
-# ── Digital Certificates List Endpoint ──────────────────────────────
+@fmge_achievements_router.get("/overview")
+def get_achievements_overview(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    data = _compute_real_progression(db, current_user)
+    return {
+        "success": True,
+        **data,
+        "unlocked_count": sum(1 for b in data["badges"] if b["unlocked"]),
+        "total_badges": len(data["badges"]),
+    }
+
 
 @fmge_achievements_router.get("/certificates")
-async def get_digital_certificates():
-    """Returns issued digital certificates with verification metadata."""
-    certificates = [
-        {
-            "id": "CERT-FMGE-901",
-            "title": "Certificate of Clinical Case Mastery",
-            "issuer": "FMGE AI & National Medical Education Board",
-            "student_name": "Dr. Rahul Sharma",
-            "issue_date": "2026-07-30",
-            "verification_url": "/verify/CERT-FMGE-901",
-            "qr_code_timestamp": "2026-07-30T14:22:10Z",
-            "status": "Verified & Active"
-        },
-        {
-            "id": "CERT-FMGE-804",
-            "title": "Certificate of NBE Grand Test Excellence",
-            "issuer": "FMGE AI Academic Council",
-            "student_name": "Dr. Rahul Sharma",
-            "issue_date": "2026-07-28",
-            "verification_url": "/verify/CERT-FMGE-804",
-            "qr_code_timestamp": "2026-07-28T18:40:00Z",
-            "status": "Verified & Active"
-        }
-    ]
-    return {"success": True, "certificates": certificates}
+def list_user_certificates(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    _compute_real_progression(db, current_user)
+    certs = (
+        db.query(FMGECertificate)
+        .filter(FMGECertificate.user_id == current_user.id)
+        .order_by(FMGECertificate.created_at.desc())
+        .all()
+    )
+    return {
+        "success": True,
+        "certificates": [
+            {
+                "id": c.id,
+                "title": c.title,
+                "issuer": c.issuer,
+                "student_name": c.student_name,
+                "issue_date": c.issue_date,
+                "status": c.status,
+            }
+            for c in certs
+        ],
+    }
 
-
-# ── Public Certificate Verification Endpoint ────────────────────────
 
 @fmge_achievements_router.get("/verify/{id}")
-async def verify_certificate_public(id: str):
-    """Public certificate validation endpoint (for employer/institution QR code verification)."""
+def verify_certificate_public(id: str, db: Session = Depends(get_db)):
+    cert = db.query(FMGECertificate).filter(FMGECertificate.id == id).first()
+    if not cert:
+        raise HTTPException(status_code=404, detail="Certificate ID not found in verified registry.")
     return {
         "success": True,
         "verified": True,
         "certificate": {
-            "id": id,
-            "student_name": "Dr. Rahul Sharma",
-            "medical_college": "Kursk State Medical University, Russia",
-            "certificate_title": "Certificate of Clinical Case Mastery",
-            "issuer": "Healthcare AI Suite & FMGE AI Academic Board",
-            "issue_date": "July 30, 2026",
-            "verification_timestamp": "2026-07-30T14:22:10Z",
-            "authenticity_status": "AUTHENTIC & VERIFIED DIGITAL CREDENTIAL"
-        }
+            "id": cert.id,
+            "title": cert.title,
+            "issuer": cert.issuer,
+            "student_name": cert.student_name,
+            "issue_date": cert.issue_date,
+            "status": cert.status,
+        },
     }
 
 
-# ── Learning Portfolio Endpoint ─────────────────────────────────────
-
 @fmge_achievements_router.get("/portfolio")
-async def get_learning_portfolio():
-    """Returns student learning portfolio summary and academic timeline."""
+def get_academic_portfolio(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    prog = _compute_real_progression(db, current_user)
+    certs = (
+        db.query(FMGECertificate)
+        .filter(FMGECertificate.user_id == current_user.id)
+        .all()
+    )
     return {
         "success": True,
         "portfolio": {
-            "student_name": "Dr. Rahul Sharma",
-            "medical_college": "Kursk State Medical University, Russia",
-            "target_exam": "FMGE Dec 2026",
-            "ai_readiness_score": "84.5%",
-            "questions_solved": 3420,
-            "clinical_cases_solved": 14,
-            "mock_tests_completed": 6,
-            "total_xp": 4250,
-            "badges_count": 5,
-            "certificates_count": 2,
-            "academic_timeline": [
-                {"date": "2026-07-31", "event": "Completed FMGE AI Medical Image Interpretation Lab"},
-                {"date": "2026-07-30", "event": "Issued Certificate of Clinical Case Mastery"},
-                {"date": "2026-07-28", "event": "Scored 188/300 (88.4th Percentile) in NBE Grand Test #1"}
-            ]
-        }
+            "student_name": current_user.full_name,
+            "medical_college": current_user.medical_college or "Not specified",
+            "country_of_study": current_user.country_of_study or "Not specified",
+            "target_exam": current_user.target_exam,
+            "xp": prog["xp"],
+            "level": prog["level"],
+            "level_name": prog["level_name"],
+            "stats": prog["stats"],
+            "unlocked_badges": [b for b in prog["badges"] if b["unlocked"]],
+            "certificates": [
+                {"id": c.id, "title": c.title, "issue_date": c.issue_date, "status": c.status}
+                for c in certs
+            ],
+        },
     }
 
 
-# ── Export Portfolio Endpoint ───────────────────────────────────────
-
 @fmge_achievements_router.get("/export")
-async def export_portfolio():
-    """Exports portfolio and certificate package."""
+def export_portfolio_data(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    portfolio = get_academic_portfolio(current_user=current_user, db=db)["portfolio"]
     return {
         "success": True,
-        "file_name": "Dr_Rahul_Sharma_FMGE_AI_Portfolio.pdf",
-        "download_url": "#",
-        "generated_at": int(time.time())
+        "filename": f"fmge_portfolio_{datetime.utcnow().strftime('%Y%m%d')}.json",
+        "mime_type": "application/json",
+        "serialized_json": json.dumps(portfolio, indent=2),
+        "portfolio": portfolio,
     }
