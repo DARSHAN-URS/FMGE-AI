@@ -62,6 +62,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       "/achievements",
       "/profile",
       "/revision",
+      "/qbank",
+      "/mocks",
+      "/ai-tutor",
+      "/onboarding",
+      "/institution",
+      "/faculty",
+      "/admin",
+      "/certificates",
+      "/notifications",
+      "/portfolio",
+      "/invoices",
+      "/checkout",
     ];
 
     const isProtected = PROTECTED_ROUTES.some(

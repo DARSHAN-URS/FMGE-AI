@@ -1,154 +1,292 @@
-"""
-FMGE AI — AI Medical Tutor, Doubt Solver & Voice Learning Assistant API Router
-==============================================================================
-Provides dynamic endpoints for context-aware medical tutoring, speech-to-text / text-to-speech voice interaction,
-medical image analysis (ECGs, X-rays, CT/MRI, Histopathology), flashcard generation,
-quiz generation, textbook citations (Harrison's, Robbins), and persistent chat memory.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
+from datetime import datetime
+import json
+from typing import List, Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
-import time
+from sqlalchemy.orm import Session
+
+from ...ai.llm_service import shared_ai_service
+from ...database import get_db
+from ...models_fmge import FMGETutorConversation, FMGEUserProfile
+from ...services.openai_service import parse_ai_json
+from .fmge_auth import get_fmge_current_user
 
 fmge_tutor_router = APIRouter(prefix="/ai-tutor", tags=["FMGE AI Medical Tutor"])
 
-# ── Schemas ─────────────────────────────────────────────────────────
 
 class TutorChatRequest(BaseModel):
-    user_id: str
     message: str
-    mode: Optional[str] = "Professor Mode" # Professor Mode, Clinical Mode, FMGE Exam Mode, Rapid Revision Mode, Socratic Method
-    subject: Optional[str] = "Pharmacology"
     conversation_id: Optional[str] = None
+    mode: str = "Professor Mode"
+    subject: str = "General Medicine"
 
-class VoiceChatRequest(BaseModel):
-    user_id: str
-    audio_data_base64: Optional[str] = None
-    transcript_text: Optional[str] = "Explain mechanism of Digoxin toxicity ECG findings"
+
+class VoiceTutorRequest(BaseModel):
+    transcript: Optional[str] = None
+    audio_text: Optional[str] = None
+    conversation_id: Optional[str] = None
+    mode: str = "Professor Mode"
+
 
 class ImageAnalysisRequest(BaseModel):
-    user_id: str
-    image_url: str
-    modality: str # ECG, Chest X-Ray, CT Scan, Histopathology, Dermatology
+    findings_description: Optional[str] = None
+    clinical_context: Optional[str] = None
+    modality: str = "Clinical Image / ECG / X-Ray"
+    image_id: Optional[str] = None
 
-class FlashcardGenRequest(BaseModel):
-    user_id: str
+
+class GenerateFlashcardsRequest(BaseModel):
     topic: str
-    count: int = 10
+    subject: str = "General Medicine"
+    count: int = 5
 
-class QuizGenRequest(BaseModel):
-    user_id: str
+
+class GenerateQuizRequest(BaseModel):
     topic: str
-    count: int = 10
+    subject: str = "General Medicine"
+    count: int = 5
 
 
-# ── Chat Endpoint ───────────────────────────────────────────────────
+async def _run_tutor_completion(
+    db: Session,
+    current_user: FMGEUserProfile,
+    user_text: str,
+    mode: str,
+    subject: str,
+    conversation_id: Optional[str] = None,
+):
+    conv = None
+    if conversation_id:
+        conv = (
+            db.query(FMGETutorConversation)
+            .filter(FMGETutorConversation.id == conversation_id)
+            .first()
+        )
+        if conv and conv.user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Access denied to conversation.")
+
+    if not conv:
+        conv = FMGETutorConversation(
+            id=f"tutor-{uuid.uuid4().hex[:10]}",
+            user_id=current_user.id,
+            title=user_text[:72],
+            mode=mode,
+            subject=subject,
+            messages=[],
+        )
+        db.add(conv)
+
+    weak_list = ", ".join(current_user.weak_subjects or []) or "Not specified"
+    system_prompt = (
+        f"You are an expert NBE FMGE / NExT medical professor in '{mode}'. "
+        f"Candidate target exam: {current_user.target_exam}. Priority weak subjects: {weak_list}. "
+        "Provide accurate, textbook-grounded medical explanations in Markdown and respond STRICTLY in JSON with keys: "
+        "reply (string, markdown formatted), citations (list of objects {source, chapter}), follow_ups (list of 3 short strings)."
+    )
+    prior_turns = "\n".join(
+        f"{m.get('sender', 'user')}: {m.get('text', '')[:300]}"
+        for m in (conv.messages or [])[-6:]
+    )
+    prompt = f"Previous context:\n{prior_turns}\n\nStudent question: {user_text}"
+
+    ai_res = await shared_ai_service.generate_completion(
+        prompt=prompt,
+        system_prompt=system_prompt,
+        application_type="FMGE",
+        temperature=0.25,
+        max_tokens=1400,
+        response_json=True,
+    )
+    raw = str(ai_res.get("completion", ""))
+    parsed = parse_ai_json(raw)
+    if isinstance(parsed, dict) and parsed.get("reply"):
+        reply = str(parsed["reply"])
+        citations = parsed.get("citations") or []
+        follow_ups = parsed.get("follow_ups") or []
+    else:
+        reply = raw.strip()
+        citations = []
+        follow_ups = []
+
+    updated = list(conv.messages or [])
+    updated.append(
+        {"sender": "user", "text": user_text, "timestamp": datetime.utcnow().isoformat()}
+    )
+    updated.append(
+        {
+            "sender": "tutor",
+            "text": reply,
+            "citations": citations,
+            "follow_ups": follow_ups,
+            "timestamp": datetime.utcnow().isoformat(),
+        }
+    )
+    conv.messages = updated
+    conv.mode = mode
+    conv.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(conv)
+
+    return {
+        "success": True,
+        "conversation_id": conv.id,
+        "reply": reply,
+        "citations": citations,
+        "follow_ups": follow_ups,
+    }
+
 
 @fmge_tutor_router.post("/chat")
-async def chat_with_tutor(request: TutorChatRequest):
-    """Generates context-aware medical tutor responses with citations & follow-ups."""
-    msg = request.message.lower()
+async def tutor_chat(
+    payload: TutorChatRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    if not payload.message.strip():
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+    return await _run_tutor_completion(
+        db=db,
+        current_user=current_user,
+        user_text=payload.message.strip(),
+        mode=payload.mode,
+        subject=payload.subject,
+        conversation_id=payload.conversation_id,
+    )
 
-    if "digoxin" in msg or "pharmacology" in msg:
-        reply = (
-            "### Digoxin Toxicity & Mechanism of Action\n\n"
-            "**Mechanism of Action:**\n"
-            "Digoxin inhibits the **Na+/K+-ATPase pump** on cardiac myocytes. This leads to increased intracellular Na+, which decreases the activity of the Na+/Ca2+ exchanger, resulting in **increased intracellular Ca2+** and positive inotropy.\n\n"
-            "**High-Yield ECG Signs:**\n"
-            "1. **ST segment depression with 'Hockey Stick' / Reverse Tick appearance** (classic digitalis effect).\n"
-            "2. **T-wave inversion / flattening**.\n"
-            "3. **PR interval prolongation**.\n"
-            "4. **Arrhythmias:** Most common arrhythmia = Premature Ventricular Contractions (PVCs). Most specific arrhythmia = **Paroxysmal Atrial Tachycardia with AV Block**."
-        )
-        citations = [
-            {"source": "Goodman & Gilman's Pharmacological Basis of Therapeutics (14th Ed)", "chapter": "Ch 29: Pharmacotherapy of Heart Failure"},
-            {"source": "Harrison's Principles of Internal Medicine (21st Ed)", "chapter": "Ch 270: Heart Failure"}
-        ]
-        follow_ups = [
-            "What is the antidote for severe Digoxin toxicity?",
-            "Solve 10 Digoxin Toxicity QBank MCQs",
-            "Generate 5 Flashcards on Cardiac Glycosides"
-        ]
-    else:
-        reply = (
-            "### FMGE AI Clinical Guidance\n\n"
-            "That is an excellent clinical question! For FMGE preparation, remember to focus on the high-yield diagnostic features, classic triads, and initial management guidelines.\n\n"
-            "Would you like me to explain the pathophysiology, distractor choices, or generate a 5-question mini quiz on this topic?"
-        )
-        citations = [
-            {"source": "Harrison's Principles of Internal Medicine (21st Ed)", "chapter": "General Clinical Guidance"}
-        ]
-        follow_ups = [
-            "Explain Pathophysiology",
-            "Show Clinical Decision Tree",
-            "Generate Flashcards"
-        ]
-
-    return {
-        "success": True,
-        "mode": request.mode,
-        "response_markdown": reply,
-        "citations": citations,
-        "follow_up_suggestions": follow_ups,
-        "conversation_id": request.conversation_id or f"conv-{int(time.time())}"
-    }
-
-
-# ── Voice Tutor Endpoint ────────────────────────────────────────────
 
 @fmge_tutor_router.post("/voice")
-async def voice_tutor_interaction(request: VoiceChatRequest):
-    """Processes speech-to-text / text-to-speech voice interactions."""
-    return {
-        "success": True,
-        "recognized_transcript": request.transcript_text,
-        "ai_voice_response": "Digoxin toxicity causes characteristic ST segment depression resembling a reverse tick or hockey stick sign on ECG. Digibind or Digifab antibodies are indicated for severe hyperkalemic toxicity.",
-        "audio_url": "#" # Base64/audio stream trigger
-    }
+async def tutor_voice(
+    payload: VoiceTutorRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    transcript = (payload.transcript or payload.audio_text or "").strip()
+    if not transcript:
+        raise HTTPException(
+            status_code=400,
+            detail="Voice transcript is required. Capture microphone speech via browser SpeechRecognition before sending.",
+        )
+    return await _run_tutor_completion(
+        db=db,
+        current_user=current_user,
+        user_text=transcript,
+        mode=payload.mode,
+        subject="Voice Doubt Session",
+        conversation_id=payload.conversation_id,
+    )
 
-
-# ── Medical Image Analysis Endpoint ────────────────────────────────
 
 @fmge_tutor_router.post("/image-analysis")
-async def analyze_medical_image(request: ImageAnalysisRequest):
-    """Analyzes uploaded ECGs, X-Rays, CT scans, or Histopathology slides."""
-    return {
-        "success": True,
-        "modality": request.modality,
-        "findings": "12-Lead ECG demonstrating ST-segment elevation of 2.5mm in leads II, III, and aVF with reciprocal ST depression in I and aVL.",
-        "primary_diagnosis": "Acute Inferior Wall Myocardial Infarction (RCA Occlusion)",
-        "differentials": ["Pericarditis", "Left Ventricular Aneurysm"],
-        "exam_tip": "High-yield FMGE point: Inferior MI is supplied by the Right Coronary Artery (RCA) in 85-90% of individuals."
-    }
+async def analyze_clinical_image_prompt(
+    payload: ImageAnalysisRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+):
+    description = (payload.findings_description or payload.clinical_context or "").strip()
+    if not description:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide visible image findings or clinical vignette context to analyze.",
+        )
+    prompt = (
+        f"Modality: {payload.modality}\nFindings / Context: {description}\n"
+        "Respond strictly in JSON with keys: analysis (string), differential_diagnoses (list of strings), "
+        "most_likely_diagnosis (string), high_yield_pearls (list of strings)."
+    )
+    ai_res = await shared_ai_service.generate_completion(
+        prompt=prompt,
+        system_prompt="You are an NBE radiology and clinical pathology medical educator.",
+        application_type="FMGE",
+        temperature=0.2,
+        max_tokens=900,
+        response_json=True,
+    )
+    raw = str(ai_res.get("completion", ""))
+    parsed = parse_ai_json(raw)
+    if not isinstance(parsed, dict):
+        parsed = {"analysis": raw.strip(), "differential_diagnoses": [], "high_yield_pearls": []}
+    return {"success": True, **parsed}
 
-
-# ── Generator Endpoints ─────────────────────────────────────────────
 
 @fmge_tutor_router.post("/generate-flashcards")
-async def generate_tutor_flashcards(request: FlashcardGenRequest):
-    """Auto-generates spaced-repetition flashcards from recent chat topic."""
-    cards = [
-        {"q": "What is the mechanism of action of Digoxin?", "a": "Inhibits Na+/K+-ATPase pump -> Increases intracellular Ca2+ -> Positive Inotropy."},
-        {"q": "What is the most specific arrhythmia seen in Digoxin toxicity?", "a": "Paroxysmal Atrial Tachycardia (PAT) with AV Block."},
-        {"q": "What is the classic ECG ST segment appearance in digitalis effect?", "a": "Reverse Tick / 'Hockey Stick' ST segment depression."}
-    ]
-    return {"success": True, "topic": request.topic, "total_generated": len(cards), "flashcards": cards}
+async def generate_flashcards(
+    payload: GenerateFlashcardsRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+):
+    count = max(1, min(payload.count, 15))
+    prompt = (
+        f"Create {count} ultra high-yield NBE FMGE flashcards for topic '{payload.topic}' in subject '{payload.subject}'. "
+        "Respond strictly in JSON with key 'flashcards' containing a list of objects: "
+        "{id, front, back, high_yield_pearl, subject}."
+    )
+    ai_res = await shared_ai_service.generate_completion(
+        prompt=prompt,
+        system_prompt="You are an FMGE rapid-revision faculty author.",
+        application_type="FMGE",
+        temperature=0.25,
+        max_tokens=1200,
+        response_json=True,
+    )
+    raw = str(ai_res.get("completion", ""))
+    parsed = parse_ai_json(raw)
+    cards = parsed.get("flashcards", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    if not cards:
+        raise HTTPException(status_code=502, detail="AI returned an invalid flashcard payload.")
+    return {"success": True, "topic": payload.topic, "flashcards": cards}
 
 
 @fmge_tutor_router.post("/generate-quiz")
-async def generate_tutor_quiz(request: QuizGenRequest):
-    """Auto-generates custom 10-Q mini quiz from recent doubt solver topic."""
-    return {"success": True, "topic": request.topic, "quiz_id": f"quiz-{int(time.time())}", "total_questions": request.count}
+async def generate_tutor_quiz(
+    payload: GenerateQuizRequest,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+):
+    count = max(1, min(payload.count, 10))
+    prompt = (
+        f"Create {count} NBE FMGE clinical vignette MCQs on '{payload.topic}' ({payload.subject}). "
+        "Respond strictly in JSON with key 'questions' containing a list of objects: "
+        "{id, question_stem, options (list of 4 strings), correct_option (0-3 int), explanation}."
+    )
+    ai_res = await shared_ai_service.generate_completion(
+        prompt=prompt,
+        system_prompt="You are an NBE FMGE question bank item writer.",
+        application_type="FMGE",
+        temperature=0.25,
+        max_tokens=1500,
+        response_json=True,
+    )
+    raw = str(ai_res.get("completion", ""))
+    parsed = parse_ai_json(raw)
+    questions = parsed.get("questions", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+    if not questions:
+        raise HTTPException(status_code=502, detail="AI returned an invalid quiz payload.")
+    return {"success": True, "topic": payload.topic, "questions": questions}
 
-
-# ── Conversations History Endpoint ─────────────────────────────────
 
 @fmge_tutor_router.get("/conversations")
-async def get_tutor_conversations(user_id: str = "demo-user-123"):
-    """Returns persistent chat conversation history and bookmarked tutor responses."""
-    history = [
-        {"id": "conv-101", "title": "Digoxin Toxicity & ECG Hockey Stick Sign", "subject": "Pharmacology", "date": "Today"},
-        {"id": "conv-102", "title": "HELLP Syndrome Diagnostic Criteria in OBG", "subject": "OBG", "date": "Yesterday"},
-        {"id": "conv-103", "title": "Charcot Triad vs Reynolds Pentad in Cholangitis", "subject": "Surgery", "date": "3 days ago"}
-    ]
-    return {"success": True, "conversations": history}
+def list_conversations(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    convs = (
+        db.query(FMGETutorConversation)
+        .filter(FMGETutorConversation.user_id == current_user.id)
+        .order_by(FMGETutorConversation.updated_at.desc())
+        .limit(20)
+        .all()
+    )
+    return {
+        "success": True,
+        "conversations": [
+            {
+                "id": c.id,
+                "title": c.title,
+                "mode": c.mode,
+                "subject": c.subject,
+                "message_count": len(c.messages or []),
+                "messages": c.messages or [],
+                "updated_at": c.updated_at.isoformat() if c.updated_at else None,
+            }
+            for c in convs
+        ],
+    }

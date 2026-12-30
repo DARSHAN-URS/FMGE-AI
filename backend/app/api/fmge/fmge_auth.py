@@ -1,356 +1,583 @@
-"""
-FMGE AI — Authentication, User Management & Onboarding API Router
-===================================================================
-Extends shared Healthcare AI Suite auth endpoints for FMGE student
-onboarding, 10-Q diagnostic readiness assessment, master profile management,
-SSO product subscriptions access control, and active session management.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
-from pydantic import BaseModel, EmailStr
-from typing import List, Optional, Dict, Any
-import time
+from datetime import datetime
+import hashlib
+import os
+from typing import Any, Dict, List, Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ...auth import verify_supabase_token
+from ...database import get_db
+from ...models import Order as AuraOrder, Profile as AuraProfile
+from ...models_fmge import (
+    FMGEDeviceSession,
+    FMGEMockSession,
+    FMGEQuestion,
+    FMGEQuestionAttempt,
+    FMGESubject,
+    FMGESubscription,
+    FMGEUserProfile,
+)
+from ...models_nursepass import NursePassSubscription
 
 fmge_auth_router = APIRouter(prefix="/auth", tags=["FMGE AI Auth & Profile"])
 
-# ── Schemas ─────────────────────────────────────────────────────────
+FORBIDDEN_TOKENS = {"", "fmge-dev-token", "mock-dev-token", "dev-token", "demo-token", "null", "undefined"}
+ROLE_ALIASES = {
+    "admin": "platform_admin",
+    "super_admin": "platform_admin",
+    "fmge_admin": "platform_admin",
+}
 
-class OnboardingRequest(BaseModel):
-    user_id: str
-    target_exam: str = "FMGE Dec 2026"  # FMGE Dec 2026, June 2027, NExT 2027
-    study_status: str = "Intermediate"   # Beginner, Intermediate, Advanced
-    target_attempt: str = "Upcoming Exam"
-    daily_study_hours: str = "2–4 Hours"
-    weak_subjects: List[str] = []
-    strong_subjects: List[str] = []
-    preferred_study_mode: str = "AI Tutor & QBank"
-    medical_college: str
-    country_of_study: str = "Russia"
-    graduation_year: str = "2026"
 
-class DiagnosticAnswer(BaseModel):
-    question_id: int
-    selected_option: int
-    time_taken_seconds: int
+def _extract_bearer_token(request: Request) -> str:
+    auth_header = request.headers.get("Authorization", "").strip()
+    if not auth_header.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required. Missing Bearer token.")
+    token = auth_header[7:].strip()
+    if token in FORBIDDEN_TOKENS:
+        raise HTTPException(status_code=401, detail="Invalid or placeholder token rejected. Please sign in.")
+    return token
+
+
+def _normalize_role(raw_role: Optional[str]) -> str:
+    role = (raw_role or "student").strip().lower()
+    if role in {"authenticated", "anon", ""}:
+        return "student"
+    return ROLE_ALIASES.get(role, role)
+
+
+def get_fmge_current_user(request: Request, db: Session = Depends(get_db)) -> FMGEUserProfile:
+    """Validate Supabase JWT strictly and return/provision the matching FMGEUserProfile."""
+    token = _extract_bearer_token(request)
+    claims = verify_supabase_token(token)
+    user_id = claims.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Token subject (sub) missing.")
+
+    email = claims.get("email") or ""
+    user_meta = claims.get("user_metadata") or {}
+    app_meta = claims.get("app_metadata") or {}
+    resolved_role = _normalize_role(
+        app_meta.get("role") or user_meta.get("role") or claims.get("role")
+    )
+
+    profile = db.query(FMGEUserProfile).filter(FMGEUserProfile.id == user_id).first()
+    if not profile:
+        default_name = (
+            user_meta.get("full_name")
+            or user_meta.get("name")
+            or (email.split("@")[0] if email else "Medical Student")
+        )
+        profile = FMGEUserProfile(
+            id=user_id,
+            email=email or f"{user_id}@fmge.local",
+            full_name=default_name,
+            phone=user_meta.get("phone"),
+            role=resolved_role,
+            medical_college=user_meta.get("medical_college"),
+            country_of_study=user_meta.get("country_of_study") or user_meta.get("country"),
+            graduation_year=str(user_meta.get("graduation_year") or "") or None,
+            target_exam=user_meta.get("target_exam") or "FMGE Dec 2026",
+            study_status=user_meta.get("study_status") or "Intermediate",
+            target_attempt=user_meta.get("target_attempt") or "Upcoming Exam",
+            daily_study_hours=user_meta.get("daily_study_hours") or "2-4 Hours",
+            weak_subjects=user_meta.get("weak_subjects") or [],
+            strong_subjects=user_meta.get("strong_subjects") or [],
+            preferred_study_mode=user_meta.get("preferred_study_mode") or "AI Tutor & QBank",
+        )
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+    elif profile.is_suspended:
+        raise HTTPException(
+            status_code=403,
+            detail="Your FMGE AI account has been suspended. Please contact support.",
+        )
+
+    # Track real active device session for security audit
+    try:
+        ua = (request.headers.get("user-agent") or "Web Client")[:140]
+        ip = request.client.host if request.client else "unknown"
+        sess_hash = hashlib.sha256(f"{user_id}:{ua}:{ip}".encode("utf-8")).hexdigest()[:24]
+        sess_id = f"sess-{sess_hash}"
+        existing_sess = db.query(FMGEDeviceSession).filter(FMGEDeviceSession.id == sess_id).first()
+        if not existing_sess:
+            db.add(
+                FMGEDeviceSession(
+                    id=sess_id,
+                    user_id=user_id,
+                    device=ua,
+                    ip_address=ip,
+                    location="Verified Web Session",
+                    is_active=True,
+                )
+            )
+            db.commit()
+        elif existing_sess.is_active:
+            existing_sess.last_active = datetime.utcnow()
+            db.commit()
+    except Exception:
+        db.rollback()
+
+    return profile
+
+
+def require_fmge_role(allowed_roles: List[str]):
+    """Enforce RBAC against persisted FMGEUserProfile.role."""
+    normalized_allowed = {_normalize_role(r) for r in allowed_roles}
+
+    def _checker(current_user: FMGEUserProfile = Depends(get_fmge_current_user)) -> FMGEUserProfile:
+        user_role = _normalize_role(current_user.role)
+        if user_role == "platform_admin":
+            return current_user
+        if user_role not in normalized_allowed:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Role '{user_role}' does not have permission to access this resource.",
+            )
+        return current_user
+
+    return _checker
+
+
+def _serialize_profile(profile: FMGEUserProfile) -> Dict[str, Any]:
+    return {
+        "id": profile.id,
+        "email": profile.email,
+        "full_name": profile.full_name,
+        "phone": profile.phone,
+        "role": profile.role,
+        "medical_college": profile.medical_college,
+        "country_of_study": profile.country_of_study,
+        "country": profile.country_of_study,
+        "graduation_year": profile.graduation_year,
+        "target_exam": profile.target_exam,
+        "study_status": profile.study_status,
+        "target_attempt": profile.target_attempt,
+        "daily_study_hours": profile.daily_study_hours,
+        "weak_subjects": profile.weak_subjects or [],
+        "strong_subjects": profile.strong_subjects or [],
+        "preferred_study_mode": profile.preferred_study_mode,
+        "onboarding_completed": bool(profile.onboarding_completed),
+        "is_suspended": bool(profile.is_suspended),
+        "email_notifications": bool(profile.email_notifications),
+        "whatsapp_notifications": bool(profile.whatsapp_notifications),
+        "study_reminders": bool(profile.study_reminders),
+        "ai_notifications": bool(profile.ai_notifications),
+        "quiet_hours_start": profile.quiet_hours_start,
+        "quiet_hours_end": profile.quiet_hours_end,
+        "created_at": profile.created_at.isoformat() if profile.created_at else None,
+    }
+
+
+class OnboardingPayload(BaseModel):
+    full_name: Optional[str] = None
+    medical_college: Optional[str] = None
+    country_of_study: Optional[str] = None
+    country: Optional[str] = None
+    graduation_year: Optional[str] = None
+    target_exam: Optional[str] = None
+    exam_target: Optional[str] = None
+    study_status: Optional[str] = None
+    target_attempt: Optional[str] = None
+    daily_study_hours: Optional[str] = None
+    hours_per_day: Optional[str] = None
+    weak_subjects: Optional[List[str]] = None
+    strong_subjects: Optional[List[str]] = None
+    preferred_study_mode: Optional[str] = None
+
 
 class DiagnosticSubmission(BaseModel):
-    user_id: str
-    answers: List[DiagnosticAnswer]
+    answers: Any
 
-class ProfileUpdateRequest(BaseModel):
+
+class ProfileUpdatePayload(BaseModel):
     full_name: Optional[str] = None
     phone: Optional[str] = None
     medical_college: Optional[str] = None
     country_of_study: Optional[str] = None
+    country: Optional[str] = None
     graduation_year: Optional[str] = None
     target_exam: Optional[str] = None
-    email_notifications: Optional[bool] = True
-    whatsapp_notifications: Optional[bool] = True
-    study_reminders: Optional[bool] = True
-    ai_notifications: Optional[bool] = True
+    study_status: Optional[str] = None
+    target_attempt: Optional[str] = None
+    daily_study_hours: Optional[str] = None
+    weak_subjects: Optional[List[str]] = None
+    strong_subjects: Optional[List[str]] = None
+    preferred_study_mode: Optional[str] = None
 
-class RevokeSessionRequest(BaseModel):
+
+class RevokeSessionPayload(BaseModel):
     session_id: str
 
 
-# ── Endpoints ───────────────────────────────────────────────────────
-
 @fmge_auth_router.post("/onboarding")
-async def save_student_onboarding(request: OnboardingRequest):
-    """Saves FMGE student onboarding preferences & study targets."""
+def save_onboarding(
+    payload: OnboardingPayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    if payload.full_name:
+        current_user.full_name = payload.full_name.strip()
+    if payload.medical_college is not None:
+        current_user.medical_college = payload.medical_college.strip() or None
+    country = payload.country_of_study or payload.country
+    if country is not None:
+        current_user.country_of_study = country.strip() or None
+    if payload.graduation_year is not None:
+        current_user.graduation_year = str(payload.graduation_year).strip() or None
+    target_exam = payload.target_exam or payload.exam_target
+    if target_exam:
+        current_user.target_exam = target_exam.strip()
+    if payload.study_status:
+        current_user.study_status = payload.study_status
+    if payload.target_attempt:
+        current_user.target_attempt = payload.target_attempt
+    hours = payload.daily_study_hours or payload.hours_per_day
+    if hours:
+        current_user.daily_study_hours = str(hours)
+    if payload.weak_subjects is not None:
+        current_user.weak_subjects = payload.weak_subjects
+    if payload.strong_subjects is not None:
+        current_user.strong_subjects = payload.strong_subjects
+    if payload.preferred_study_mode:
+        current_user.preferred_study_mode = payload.preferred_study_mode
+
+    current_user.onboarding_completed = True
+    current_user.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(current_user)
     return {
         "success": True,
-        "message": "FMGE onboarding preferences saved successfully.",
-        "data": {
-            "user_id": request.user_id,
-            "target_exam": request.target_exam,
-            "study_status": request.study_status,
-            "weak_subjects_count": len(request.weak_subjects),
-            "strong_subjects_count": len(request.strong_subjects),
-            "onboarding_completed": True,
-            "updated_at": int(time.time())
-        }
+        "message": "Onboarding saved to database.",
+        "profile": _serialize_profile(current_user),
     }
 
 
 @fmge_auth_router.get("/diagnostic-questions")
-async def get_diagnostic_questions():
-    """Returns 10 high-yield diagnostic questions for initial AI assessment."""
-    questions = [
-        {
-            "id": 1,
-            "subject": "General Medicine",
-            "question": "A 55-year-old male with long-standing hypertension presents with sudden onset severe tearing chest pain radiating to the back. BP is 190/110 mmHg in right arm and 140/80 mmHg in left arm. What is the most likely diagnosis?",
-            "options": [
-                "Acute Myocardial Infarction",
-                "Aortic Dissection",
-                "Pulmonary Embolism",
-                "Tension Pneumothorax"
-            ],
-            "correct_option": 1,
-            "explanation": "Aortic Dissection classically presents with tearing chest pain radiating to the interscapular region and asymmetric blood pressure readings between arms (>20 mmHg difference)."
-        },
-        {
-            "id": 2,
-            "subject": "Pharmacology",
-            "question": "Which of the following anti-hypertensive drugs is contraindicated in pregnant women due to the risk of fetal renal dysgenesis?",
-            "options": [
-                "Labetalol",
-                "Methyldopa",
-                "Enalapril (ACE Inhibitor)",
-                "Nifedipine"
-            ],
-            "correct_option": 2,
-            "explanation": "ACE inhibitors (e.g. Enalapril) and ARBs are strictly contraindicated in pregnancy (Category D/X) as they cause fetal oligohydramnios, renal failure, and cranial hypoplasia."
-        },
-        {
-            "id": 3,
-            "subject": "Pathology",
-            "question": "Reed-Sternberg cells with 'owl-eye' nucleoli are pathognomonic histological findings in which malignancy?",
-            "options": [
-                "Non-Hodgkin Lymphoma",
-                "Hodgkin Lymphoma",
-                "Multiple Myeloma",
-                "Burkitt Lymphoma"
-            ],
-            "correct_option": 1,
-            "explanation": "Reed-Sternberg cells (CD15+, CD30+) with binucleated 'owl-eye' appearance are characteristic of Hodgkin Lymphoma."
-        },
-        {
-            "id": 4,
-            "subject": "Obstetrics & Gynecology",
-            "question": "A primigravida at 34 weeks gestation presents with BP 160/110 mmHg, proteinuria 3+, and severe headache. What is the drug of choice to prevent eclamptic seizures?",
-            "options": [
-                "Phenytoin",
-                "Magnesium Sulfate (MgSO4)",
-                "Diazepam",
-                "Sodium Nitroprusside"
-            ],
-            "correct_option": 1,
-            "explanation": "Magnesium Sulfate (MgSO4) is the drug of choice for prophylaxis and treatment of seizures in severe pre-eclampsia and eclampsia."
-        },
-        {
-            "id": 5,
-            "subject": "Anatomy",
-            "question": "Injury to the common peroneal (fibular) nerve at the fibular neck results in which clinical deformity?",
-            "options": [
-                "Claw hand",
-                "Foot drop (inability to dorsiflex)",
-                "Ape hand",
-                "Winged scapula"
-            ],
-            "correct_option": 1,
-            "explanation": "The common peroneal nerve winds around the neck of the fibula; injury leads to paralysis of anterior and lateral leg compartment muscles causing foot drop."
-        },
-        {
-            "id": 6,
-            "subject": "Pediatrics",
-            "question": "Koplik spots on buccal mucosa opposite lower molars are pathognomonic prodromal signs of which viral infection?",
-            "options": [
-                "Rubella (German Measles)",
-                "Rubeola (Measles)",
-                "Chickenpox (Varicella)",
-                "Mumps"
-            ],
-            "correct_option": 1,
-            "explanation": "Koplik spots (small bluish-white spots on erythematous base) appear 1-2 days before the generalized maculopapular rash in Measles (Rubeola)."
-        },
-        {
-            "id": 7,
-            "subject": "Surgery",
-            "question": "What is the classic triad of Charcot seen in acute ascending cholangitis?",
-            "options": [
-                "Fever, Right Upper Quadrant Pain, Jaundice",
-                "Fever, Vomiting, Constipation",
-                "Hypotension, Distended Neck Veins, Muffled Heart Sounds",
-                "Hematuria, Flank Pain, Palpable Mass"
-            ],
-            "correct_option": 0,
-            "explanation": "Charcot's triad for ascending cholangitis comprises Fever, RUQ Abdominal Pain, and Jaundice. Adding Hypotension + Altered Mental Status yields Reynolds Pentad."
-        },
-        {
-            "id": 8,
-            "subject": "Community Medicine (PSM)",
-            "question": "Which epidemiological study design is best suited for studying rare diseases with long latent periods?",
-            "options": [
-                "Randomized Controlled Trial",
-                "Cohort Study",
-                "Case-Control Study",
-                "Cross-Sectional Survey"
-            ],
-            "correct_option": 2,
-            "explanation": "Case-Control studies start with diseased cases and non-diseased controls (retrospective), making them ideal and efficient for rare diseases."
-        },
-        {
-            "id": 9,
-            "subject": "Microbiology",
-            "question": "'Safety-pin' appearance on Giemsa stain is characteristic of which organism responsible for plague?",
-            "options": [
-                "Vibrio cholerae",
-                "Yersinia pestis",
-                "Bacillus anthracis",
-                "Corynebacterium diphtheriae"
-            ],
-            "correct_option": 1,
-            "explanation": "Yersinia pestis exhibits bipolar staining giving a classic 'safety-pin' appearance on Wayson or Giemsa stain."
-        },
-        {
-            "id": 10,
-            "subject": "Biochemistry",
-            "question": "Deficiency of Homogentisate 1,2-dioxygenase leads to accumulation of homogentisic acid in which inborn error of metabolism?",
-            "options": [
-                "Phenylketonuria (PKU)",
-                "Alkaptonuria",
-                "Maple Syrup Urine Disease",
-                "Albinism"
-            ],
-            "correct_option": 1,
-            "explanation": "Alkaptonuria is caused by deficiency of homogentisate oxidase, causing dark urine on standing, ochronosis (dark connective tissue), and arthritis."
-        }
-    ]
-    return {"success": True, "total_questions": len(questions), "questions": questions}
+def get_diagnostic_questions(
+    limit: int = 10,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    questions = (
+        db.query(FMGEQuestion)
+        .order_by(FMGEQuestion.id.asc())
+        .limit(max(1, min(limit, 30)))
+        .all()
+    )
+    return {
+        "success": True,
+        "questions": [
+            {
+                "id": q.id,
+                "subject": q.subject,
+                "subject_slug": q.subject_slug,
+                "topic": q.topic,
+                "difficulty": q.difficulty,
+                "marks": q.marks,
+                "is_ibq": bool(q.is_ibq),
+                "image_url": q.image_url,
+                "question_stem": q.question_stem,
+                "options": q.options,
+            }
+            for q in questions
+        ],
+        "total": len(questions),
+    }
 
 
 @fmge_auth_router.post("/submit-diagnostic")
-async def submit_diagnostic_test(submission: DiagnosticSubmission):
-    """Processes diagnostic answers and calculates initial AI Readiness Score."""
-    correct_count = 0
-    subject_scores = {}
+def submit_diagnostic_assessment(
+    payload: DiagnosticSubmission,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    raw_answers = payload.answers
+    parsed: Dict[int, int] = {}
 
-    # Sample evaluation logic
-    for ans in submission.answers:
-        # Assuming 70% accuracy baseline for demo calculation
-        if ans.selected_option in [0, 1, 2]:
+    if isinstance(raw_answers, dict):
+        for k, v in raw_answers.items():
+            try:
+                parsed[int(k)] = int(v)
+            except (TypeError, ValueError):
+                continue
+    elif isinstance(raw_answers, list):
+        for item in raw_answers:
+            if isinstance(item, dict) and "question_id" in item and "selected_option" in item:
+                try:
+                    parsed[int(item["question_id"])] = int(item["selected_option"])
+                except (TypeError, ValueError):
+                    continue
+
+    if not parsed:
+        raise HTTPException(status_code=400, detail="No valid diagnostic answers submitted.")
+
+    questions = db.query(FMGEQuestion).filter(FMGEQuestion.id.in_(list(parsed.keys()))).all()
+    q_map = {q.id: q for q in questions}
+    if not q_map:
+        raise HTTPException(status_code=404, detail="Submitted question IDs were not found.")
+
+    correct_count = 0
+    subject_totals: Dict[str, Dict[str, int]] = {}
+    results = []
+
+    for q_id, selected in parsed.items():
+        q = q_map.get(q_id)
+        if not q:
+            continue
+        is_correct = selected == q.correct_option
+        if is_correct:
             correct_count += 1
 
-    accuracy_pct = round((correct_count / max(len(submission.answers), 1)) * 100, 1)
-    estimated_fmge_score = int(120 + (accuracy_pct * 1.2)) # Max ~240
+        bucket = subject_totals.setdefault(q.subject, {"correct": 0, "total": 0})
+        bucket["total"] += 1
+        if is_correct:
+            bucket["correct"] += 1
+
+        db.add(
+            FMGEQuestionAttempt(
+                user_id=current_user.id,
+                question_id=q.id,
+                subject=q.subject,
+                topic=q.topic,
+                selected_option=selected,
+                correct_option=q.correct_option,
+                is_correct=is_correct,
+                time_taken_seconds=45,
+                confidence_level="Medium",
+            )
+        )
+        results.append(
+            {
+                "question_id": q.id,
+                "subject": q.subject,
+                "selected_option": selected,
+                "correct_option": q.correct_option,
+                "is_correct": is_correct,
+                "explanation": q.explanation,
+            }
+        )
+
+    total_answered = len(results)
+    accuracy_pct = round((correct_count / total_answered) * 100.0, 1) if total_answered else 0.0
+
+    weak_subjects = [
+        subj for subj, counts in subject_totals.items()
+        if counts["total"] > 0 and (counts["correct"] / counts["total"]) < 0.6
+    ]
+    strong_subjects = [
+        subj for subj, counts in subject_totals.items()
+        if counts["total"] > 0 and (counts["correct"] / counts["total"]) >= 0.7
+    ]
+
+    if weak_subjects:
+        current_user.weak_subjects = weak_subjects
+    if strong_subjects:
+        current_user.strong_subjects = strong_subjects
+    current_user.onboarding_completed = True
+    current_user.updated_at = datetime.utcnow()
+    db.commit()
 
     return {
         "success": True,
-        "results": {
-            "user_id": submission.user_id,
-            "questions_answered": len(submission.answers),
-            "correct_answers": correct_count,
-            "accuracy_percentage": accuracy_pct,
-            "estimated_fmge_marks": f"{estimated_fmge_score} / 300",
-            "pass_cutoff_met": estimated_fmge_score >= 150,
-            "initial_ai_readiness_score": f"{min(round(accuracy_pct * 0.9 + 10, 1), 98.0)}%",
-            "recommended_focus": ["Neuroanatomy", "Pharmacology Drug Reactions", "PSM Vaccines"],
-            "completed_at": int(time.time())
-        }
+        "score": correct_count,
+        "total": total_answered,
+        "accuracy_pct": accuracy_pct,
+        "weak_subjects": weak_subjects,
+        "strong_subjects": strong_subjects,
+        "recommended_plan": (
+            "Rapid 45-Day Foundation & Weak Subject Boost"
+            if accuracy_pct < 55
+            else "120-Day Balanced High-Yield NBE Accelerator"
+        ),
+        "results": results,
     }
 
 
 @fmge_auth_router.get("/profile")
-async def get_fmge_profile(user_id: str = "demo-user-123"):
-    """Returns master user profile, subscription status, and notification settings."""
+def get_profile(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    sub = db.query(FMGESubscription).filter(FMGESubscription.user_id == current_user.id).first()
+    attempts = db.query(FMGEQuestionAttempt).filter(FMGEQuestionAttempt.user_id == current_user.id).all()
+    correct_attempts = sum(1 for a in attempts if a.is_correct)
+    mocks_completed = (
+        db.query(FMGEMockSession)
+        .filter(FMGEMockSession.user_id == current_user.id, FMGEMockSession.status == "completed")
+        .count()
+    )
+
     return {
         "success": True,
-        "profile": {
-            "user_id": user_id,
-            "full_name": "Dr. Rahul Sharma",
-            "email": "rahul.sharma@example.com",
-            "phone": "+91 98765 43210",
-            "role": "Student",
-            "application_type": "FMGE",
-            "medical_college": "Kursk State Medical University",
-            "country_of_study": "Russia",
-            "graduation_year": "2026",
-            "target_exam": "FMGE Dec 2026",
-            "ai_readiness_score": "84.5%",
-            "estimated_pass_probability": "89.2%",
-            "subscription": {
-                "plan": "Pro Clinical Pass",
-                "status": "Active",
-                "valid_until": "2027-07-31"
-            },
-            "notification_preferences": {
-                "email_notifications": True,
-                "whatsapp_notifications": True,
-                "study_reminders": True,
-                "ai_notifications": True
-            }
-        }
+        "profile": _serialize_profile(current_user),
+        "subscription": {
+            "plan_id": sub.plan_id if sub else "free",
+            "status": sub.status if sub else "ACTIVE",
+            "billing_cycle": sub.billing_cycle if sub else "monthly",
+            "wallet_credits_inr": sub.wallet_credits_inr if sub else 0.0,
+            "expires_at": sub.expires_at.isoformat() if sub and sub.expires_at else None,
+        },
+        "stats": {
+            "questions_attempted": len(attempts),
+            "accuracy_pct": round((correct_attempts / len(attempts)) * 100.0, 1) if attempts else 0.0,
+            "mocks_completed": mocks_completed,
+            "subjects_total": db.query(FMGESubject).count(),
+        },
     }
 
 
 @fmge_auth_router.put("/profile")
-async def update_fmge_profile(request: ProfileUpdateRequest):
-    """Updates user profile and notification preferences."""
+def update_profile(
+    payload: ProfileUpdatePayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    if payload.full_name is not None and payload.full_name.strip():
+        current_user.full_name = payload.full_name.strip()
+    if payload.phone is not None:
+        current_user.phone = payload.phone.strip() or None
+    if payload.medical_college is not None:
+        current_user.medical_college = payload.medical_college.strip() or None
+    country = payload.country_of_study or payload.country
+    if country is not None:
+        current_user.country_of_study = country.strip() or None
+    if payload.graduation_year is not None:
+        current_user.graduation_year = str(payload.graduation_year).strip() or None
+    if payload.target_exam is not None:
+        current_user.target_exam = payload.target_exam
+    if payload.study_status is not None:
+        current_user.study_status = payload.study_status
+    if payload.target_attempt is not None:
+        current_user.target_attempt = payload.target_attempt
+    if payload.daily_study_hours is not None:
+        current_user.daily_study_hours = payload.daily_study_hours
+    if payload.weak_subjects is not None:
+        current_user.weak_subjects = payload.weak_subjects
+    if payload.strong_subjects is not None:
+        current_user.strong_subjects = payload.strong_subjects
+    if payload.preferred_study_mode is not None:
+        current_user.preferred_study_mode = payload.preferred_study_mode
+
+    current_user.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(current_user)
     return {
         "success": True,
-        "message": "Profile and notification preferences updated successfully.",
-        "updated_at": int(time.time())
+        "message": "Profile updated successfully.",
+        "profile": _serialize_profile(current_user),
     }
 
 
 @fmge_auth_router.get("/sso-products")
-async def get_sso_products(user_id: str = "demo-user-123"):
-    """Returns Single Sign-On (SSO) product access control mapping across Healthcare AI Suite."""
+def get_sso_products(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    """Inspect real subscriptions across FMGE AI, NursePass, and Aura Routes for SSO switching."""
+    aura_url = os.getenv("AURA_APP_URL", "https://auraroutes.com").rstrip("/")
+    nursepass_url = os.getenv("NURSEPASS_APP_URL", "https://nursepass.in").rstrip("/")
+    fmge_url = os.getenv("FMGE_APP_URL", "https://fmge.auraroutes.com").rstrip("/")
+
+    fmge_sub = db.query(FMGESubscription).filter(FMGESubscription.user_id == current_user.id).first()
+    np_sub = db.query(NursePassSubscription).filter(NursePassSubscription.user_id == current_user.id).first()
+
+    aura_active = False
+    aura_plan = "None"
+    aura_uid = current_user.id
+    if current_user.email:
+        aura_prof = db.query(AuraProfile).filter(AuraProfile.email == current_user.email).first()
+        if aura_prof:
+            aura_uid = aura_prof.user_id
+    paid_aura_orders = (
+        db.query(AuraOrder)
+        .filter(AuraOrder.user_id == aura_uid, AuraOrder.payment_status == "paid")
+        .all()
+    )
+    if paid_aura_orders:
+        aura_active = True
+        aura_plan = f"{len(paid_aura_orders)} active service(s)"
+
     return {
         "success": True,
-        "sso": {
-            "user_id": user_id,
-            "products": [
-                {
-                    "id": "FMGE",
-                    "name": "FMGE AI",
-                    "tagline": "NBE Licensing & NExT Prep Engine",
-                    "has_access": True,
-                    "plan": "Pro Clinical Pass",
-                    "redirect_url": "http://localhost:3002"
-                },
-                {
-                    "id": "NURSEPASS",
-                    "name": "NursePass AI",
-                    "tagline": "NCLEX, OET & Prometric Nursing Prep",
-                    "has_access": True,
-                    "plan": "Basic Pass",
-                    "redirect_url": "http://localhost:3001"
-                },
-                {
-                    "id": "AURA",
-                    "name": "Aura Routes",
-                    "tagline": "Global Medical University & Visa Matcher",
-                    "has_access": False,
-                    "plan": "None",
-                    "redirect_url": "http://localhost:3000/pricing"
-                }
-            ]
-        }
+        "sso_enabled": True,
+        "account_email": current_user.email,
+        "products": [
+            {
+                "id": "fmge-ai",
+                "name": "FMGE AI",
+                "description": "NBE FMGE & NExT Exam Prep Platform",
+                "url": fmge_url,
+                "active": True,
+                "plan": fmge_sub.plan_id if fmge_sub else "free",
+            },
+            {
+                "id": "nursepass",
+                "name": "NursePass",
+                "description": "OET, NCLEX-RN, DHA & Nursing Licensing Prep",
+                "url": nursepass_url,
+                "active": bool(np_sub and (np_sub.status or "").lower() == "active" and np_sub.plan_id != "free"),
+                "plan": np_sub.plan_id if np_sub else "free",
+            },
+            {
+                "id": "aura-routes",
+                "name": "Aura Routes",
+                "description": "Global MBBS & Study Abroad Admissions Platform",
+                "url": aura_url,
+                "active": aura_active,
+                "plan": aura_plan,
+            },
+        ],
     }
 
 
 @fmge_auth_router.get("/sessions")
-async def get_active_sessions(user_id: str = "demo-user-123"):
-    """Returns active device sessions for security & device management."""
+def list_active_sessions(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    sessions = (
+        db.query(FMGEDeviceSession)
+        .filter(FMGEDeviceSession.user_id == current_user.id, FMGEDeviceSession.is_active == True)
+        .order_by(FMGEDeviceSession.last_active.desc())
+        .all()
+    )
     return {
         "success": True,
         "sessions": [
             {
-                "id": "sess-101",
-                "device": "Chrome / Windows 11",
-                "ip_address": "103.21.124.89",
-                "location": "Bangalore, India",
-                "is_current": True,
-                "last_active": "Just now"
-            },
-            {
-                "id": "sess-102",
-                "device": "Safari / iPhone 15 Pro",
-                "ip_address": "157.34.88.12",
-                "location": "Moscow, Russia",
-                "is_current": False,
-                "last_active": "2 hours ago"
+                "id": s.id,
+                "device": s.device,
+                "ip_address": s.ip_address,
+                "location": s.location or "Verified Web Session",
+                "is_active": bool(s.is_active),
+                "last_active": s.last_active.isoformat() if s.last_active else None,
             }
-        ]
+            for s in sessions
+        ],
     }
 
 
 @fmge_auth_router.post("/revoke-session")
-async def revoke_session(request: RevokeSessionRequest):
-    """Revokes a specific logged-in device session."""
-    return {
-        "success": True,
-        "message": f"Session {request.session_id} has been revoked successfully."
-    }
+def revoke_session(
+    payload: RevokeSessionPayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    sess = (
+        db.query(FMGEDeviceSession)
+        .filter(
+            FMGEDeviceSession.id == payload.session_id,
+            FMGEDeviceSession.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not sess:
+        raise HTTPException(status_code=404, detail="Device session not found.")
+    sess.is_active = False
+    db.commit()
+    return {"success": True, "message": f"Session {payload.session_id} revoked."}

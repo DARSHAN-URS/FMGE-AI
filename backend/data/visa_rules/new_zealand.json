@@ -1,0 +1,30 @@
+{
+  "country": "New Zealand",
+  "required_documents": [
+    "Passport",
+    "Offer of Place",
+    "Financial Evidence (FTS or Bank Statements)",
+    "Language Test",
+    "Medical & Police Clearance"
+  ],
+  "optional_documents": [
+    "SOP",
+    "Tuition Fee Receipt",
+    "Sponsor Affidavit"
+  ],
+  "validation_rules": {
+    "Passport": "Passport must be valid for at least 3 months past the planned departure date after completing studies in New Zealand.",
+    "Offer of Place": "Unconditional Offer of Place from an NZQA-approved New Zealand tertiary institution specifying programme, dates, and fees.",
+    "Financial Evidence (FTS or Bank Statements)": "Proof of NZD 20,000 per year for living expenses (Funds Transfer Scheme or 6-month genuine savings / education loan) plus first-year tuition.",
+    "Language Test": "Official IELTS, PTE, or TOEFL score meeting programme and Immigration New Zealand requirements.",
+    "Medical & Police Clearance": "INZ panel physician chest X-ray / medical certificate and Police Clearance Certificate where stay exceeds 24 months."
+  },
+  "critical_rules": [
+    "Living cost funds >= NZD 20,000 per year for tertiary study via FTS or verifiable 6-month funds",
+    "Offer of Place must clearly specify NZQA institution registration and course dates",
+    "Medical certificate must come from an Immigration New Zealand approved panel clinic"
+  ],
+  "ai_instructions": "Check New Zealand Fee Paying Student Visa packages for unconditional Offer of Place, NZD 20,000/yr maintenance evidence or FTS readiness, 6-month fund seasoning without sudden unverified credits, valid English test, and medical/PCC completeness.",
+  "pass_examples": "Unconditional NZ university Offer of Place, FTS/sanctioned loan covering NZD 20,000+ living plus tuition, valid IELTS/PTE, approved panel medical.",
+  "fail_examples": "Insufficient living cost balance under NZD 20,000/yr, unseasoned lump-sum deposits, expired English test."
+}

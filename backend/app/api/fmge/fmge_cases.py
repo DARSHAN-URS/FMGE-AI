@@ -1,224 +1,395 @@
-"""
-FMGE AI — AI Clinical Case Simulator & Medical Reasoning Engine API Router
-===========================================================================
-Provides dynamic endpoints for virtual patient encounters, conversational AI history taking,
-physical examination findings (General, CVS, RS, Abdomen, Neuro), lab test ordering & radiology image reports,
-differential diagnosis evaluation, treatment planning, emergency mode, and clinical reasoning feedback.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
+from datetime import datetime
+import json
+from typing import Any, Dict, List, Optional
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
-import time
+from sqlalchemy.orm import Session
+
+from ...ai.llm_service import shared_ai_service
+from ...database import get_db
+from ...models_fmge import FMGEClinicalCase, FMGEClinicalSession, FMGEUserProfile
+from ...services.openai_service import parse_ai_json
+from .fmge_auth import get_fmge_current_user
 
 fmge_cases_router = APIRouter(prefix="/clinical-cases", tags=["FMGE AI Clinical Case Simulator"])
 
-# ── Schemas ─────────────────────────────────────────────────────────
 
-class StartSessionRequest(BaseModel):
-    user_id: str
+class StartCasePayload(BaseModel):
     case_id: str
 
-class PatientChatRequest(BaseModel):
-    session_id: str
+
+class CaseChatPayload(BaseModel):
     message: str
 
-class ExamineRequest(BaseModel):
-    session_id: str
-    system: str # CVS, RS, Abdomen, Neuro, General
 
-class OrderInvestigationRequest(BaseModel):
-    session_id: str
-    investigations: List[str] # ["CBC", "Chest X-Ray", "ECG", "Troponin I"]
+class ExaminePayload(BaseModel):
+    system: str
 
-class SubmitDiagnosisRequest(BaseModel):
-    session_id: str
+
+class InvestigationPayload(BaseModel):
+    tests: Optional[List[str]] = None
+    test_name: Optional[str] = None
+
+
+class EvaluateCasePayload(BaseModel):
     primary_diagnosis: str
-    differential_diagnoses: List[str]
     treatment_plan: str
-    emergency_actions: Optional[List[str]] = []
 
 
-# ── Case Directory Endpoint ─────────────────────────────────────────
+def _normalize_lab_reports(raw_reports: Any) -> Dict[str, Any]:
+    if isinstance(raw_reports, dict):
+        return raw_reports
+    normalized: Dict[str, Any] = {}
+    if isinstance(raw_reports, list):
+        for idx, item in enumerate(raw_reports):
+            if isinstance(item, dict):
+                name = str(item.get("investigation") or item.get("name") or f"Investigation {idx + 1}")
+                report_text = item.get("report_text") or ""
+                interp = item.get("interpretation") or ""
+                normalized[name] = f"{report_text} ({interp})".strip() if interp else report_text or item
+            else:
+                normalized[str(item)] = "Result available"
+    return normalized
+
+
+def _get_owned_session(db: Session, session_id: str, user_id: str) -> FMGEClinicalSession:
+    session = db.query(FMGEClinicalSession).filter(FMGEClinicalSession.id == session_id).first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Clinical simulation session not found.")
+    if session.user_id != user_id:
+        raise HTTPException(status_code=403, detail="Access denied to this clinical session.")
+    return session
+
 
 @fmge_cases_router.get("/list")
-async def get_clinical_cases_list(
-    subject: Optional[str] = "all",
-    difficulty: Optional[str] = "all"
+def list_clinical_cases(
+    subject: Optional[str] = None,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
 ):
-    """Returns directory of clinical case scenarios."""
-    cases = [
-        {
-            "id": "c-101",
-            "title": "Case 101: 45M with Crushing Chest Pain & Diaphoresis",
-            "subject": "General Medicine",
-            "organ_system": "Cardiovascular",
-            "difficulty": "Intermediate",
-            "is_emergency": True,
-            "patient": {"name": "Mr. Rajesh Kumar", "age": 45, "gender": "Male"},
-            "chief_complaint": "Severe 2-hour retrosternal chest pain radiating to left jaw & arm.",
-            "vitals": {"bp": "150/90 mmHg", "hr": "98 bpm", "rr": "22 /min", "spo2": "96% on RA", "temp": "98.4 °F"},
-            "completion_rate": "84.5%",
-            "high_yield_tag": "FMGE Must Know"
-        },
-        {
-            "id": "c-102",
-            "title": "Case 102: 28F Primigravida at 34 Weeks with Severe Headache",
-            "subject": "Obstetrics & Gynecology",
-            "organ_system": "Reproductive / Nephrology",
-            "difficulty": "Hard (NBE Level)",
-            "is_emergency": True,
-            "patient": {"name": "Mrs. Priya Sharma", "age": 28, "gender": "Female"},
-            "chief_complaint": "Severe frontal headache, epigastric discomfort, & blurred vision.",
-            "vitals": {"bp": "165/110 mmHg", "hr": "88 bpm", "rr": "18 /min", "spo2": "98% on RA", "temp": "98.6 °F"},
-            "completion_rate": "79.2%",
-            "high_yield_tag": "HELLP Syndrome"
-        },
-        {
-            "id": "c-103",
-            "title": "Case 103: 6Y Child with High Fever, Stridor & Drooling",
-            "subject": "Pediatrics",
-            "organ_system": "Respiratory / ENT",
-            "difficulty": "Emergency",
-            "is_emergency": True,
-            "patient": {"name": "Master Aarav", "age": 6, "gender": "Male"},
-            "chief_complaint": "Sudden onset high fever, severe sore throat, inspiratory stridor, and drooling.",
-            "vitals": {"bp": "95/60 mmHg", "hr": "130 bpm", "rr": "32 /min", "spo2": "92% on RA", "temp": "103.2 °F"},
-            "completion_rate": "72.0%",
-            "high_yield_tag": "Acute Epiglottitis"
-        }
-    ]
-    return {"success": True, "total": len(cases), "cases": cases}
+    query = db.query(FMGEClinicalCase)
+    if subject and subject.lower() != "all":
+        query = query.filter(FMGEClinicalCase.subject.ilike(f"%{subject}%"))
+    cases = query.all()
 
+    user_sessions = (
+        db.query(FMGEClinicalSession)
+        .filter(FMGEClinicalSession.user_id == current_user.id, FMGEClinicalSession.status == "completed")
+        .all()
+    )
+    scores_by_case: Dict[str, float] = {}
+    for s in user_sessions:
+        scores_by_case[s.case_id] = max(scores_by_case.get(s.case_id, 0.0), s.score or 0.0)
 
-# ── Start Session Endpoint ──────────────────────────────────────────
+    return {
+        "success": True,
+        "cases": [
+            {
+                "id": c.id,
+                "title": c.title,
+                "subject": c.subject,
+                "organ_system": c.organ_system,
+                "difficulty": c.difficulty,
+                "is_emergency": bool(c.is_emergency),
+                "patient": c.patient,
+                "chief_complaint": c.chief_complaint,
+                "vitals": c.vitals,
+                "high_yield_tag": c.high_yield_tag,
+                "completed": c.id in scores_by_case,
+                "best_score": scores_by_case.get(c.id),
+            }
+            for c in cases
+        ],
+    }
+
 
 @fmge_cases_router.post("/start")
-async def start_case_session(request: StartSessionRequest):
-    """Initializes a virtual patient EMR session."""
-    session_id = f"sess-{int(time.time())}"
+def start_clinical_case(
+    payload: StartCasePayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    case = db.query(FMGEClinicalCase).filter(FMGEClinicalCase.id == payload.case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Clinical case not found.")
+
+    session = (
+        db.query(FMGEClinicalSession)
+        .filter(
+            FMGEClinicalSession.user_id == current_user.id,
+            FMGEClinicalSession.case_id == case.id,
+            FMGEClinicalSession.status == "active",
+        )
+        .order_by(FMGEClinicalSession.created_at.desc())
+        .first()
+    )
+    if not session:
+        patient_name = (case.patient or {}).get("name", "Patient")
+        opening = (
+            f"Doctor, thank you for seeing me. I am {patient_name}. "
+            f"My main problem is: {case.chief_complaint}"
+        )
+        session = FMGEClinicalSession(
+            id=f"cs-{uuid.uuid4().hex[:10]}",
+            user_id=current_user.id,
+            case_id=case.id,
+            chat_history=[{"sender": "patient", "text": opening}],
+            examined_systems=[],
+            ordered_investigations=[],
+            status="active",
+        )
+        db.add(session)
+        db.commit()
+        db.refresh(session)
+
     return {
         "success": True,
-        "session_id": session_id,
-        "case_id": request.case_id,
-        "patient": {
-            "name": "Mr. Rajesh Kumar",
-            "age": 45,
-            "gender": "Male",
-            "occupation": "Accountant",
-            "chief_complaint": "Severe retrosternal chest pain radiating to left jaw for 2 hours.",
-            "vitals": {"bp": "150/90 mmHg", "hr": "98 bpm", "rr": "22 /min", "spo2": "96% on RA"}
+        "session_id": session.id,
+        "case": {
+            "id": case.id,
+            "title": case.title,
+            "subject": case.subject,
+            "organ_system": case.organ_system,
+            "difficulty": case.difficulty,
+            "is_emergency": bool(case.is_emergency),
+            "patient": case.patient,
+            "chief_complaint": case.chief_complaint,
+            "vitals": case.vitals,
+            "available_systems": list((case.exam_findings or {}).keys()),
+            "available_investigations": list(_normalize_lab_reports(case.lab_reports).keys()),
+            "diagnostic_options": case.diagnostic_options or [],
         },
-        "initial_message": "“Doctor, please help! I felt a heavy crushing pressure in my chest about 2 hours ago while climbing stairs. The pain goes up into my left neck and arm, and I am sweating profusely.”"
+        "chat_history": session.chat_history or [],
+        "examined_systems": session.examined_systems or [],
+        "ordered_investigations": session.ordered_investigations or [],
     }
 
-
-# ── Patient Conversation AI Endpoint ───────────────────────────────
 
 @fmge_cases_router.post("/{id}/chat")
-async def chat_with_patient(id: str, request: PatientChatRequest):
-    """Simulates AI Virtual Patient conversational responses."""
-    msg = request.message.lower()
-    
-    if "pain" in msg or "radiate" in msg:
-        reply = "“The pain feels like a heavy elephant sitting on my chest. It radiates right up to my left lower jaw and down my inner left arm. It hasn't stopped for 2 hours.”"
-    elif "fever" in msg or "cough" in msg:
-        reply = "“No doctor, I don't have any fever or cough. Just this terrible chest crushing pain and cold sweat.”"
-    elif "medical history" in msg or "diabetic" in msg or "bp" in msg:
-        reply = "“I have had Type 2 Diabetes for 6 years and high blood pressure, but I sometimes forget to take my medications regularly.”"
-    else:
-        reply = "“Yes doctor, the pressure is very intense and I am feeling quite anxious and lightheaded.”"
+async def chat_with_virtual_patient(
+    id: str,
+    payload: CaseChatPayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    session = _get_owned_session(db, id, current_user.id)
+    case = db.query(FMGEClinicalCase).filter(FMGEClinicalCase.id == session.case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case definition not found.")
 
-    return {"success": True, "session_id": request.session_id, "patient_reply": reply}
+    user_msg = payload.message.strip()
+    if not user_msg:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
+    system_prompt = (
+        "You are roleplaying as a real hospital patient in a medical OSCE / NBE clinical history station. "
+        "Respond strictly in first person as the patient (never break character or reveal the diagnosis name). "
+        f"Patient profile: {json.dumps(case.patient)}. "
+        f"Chief complaint: {case.chief_complaint}. "
+        f"Vitals: {json.dumps(case.vitals)}. "
+        f"True underlying condition (hidden from student, use only to answer symptoms truthfully): {case.correct_diagnosis}. "
+        "Keep answers concise, clinically realistic, and responsive to the doctor's exact question."
+    )
+    history_snippet = "\n".join(
+        f"{m.get('sender', 'user')}: {m.get('text', '')}"
+        for m in (session.chat_history or [])[-8:]
+    )
+    prompt = f"Conversation so far:\n{history_snippet}\nDoctor asks: {user_msg}\nPatient reply:"
 
-# ── Physical Examination Endpoint ──────────────────────────────────
+    ai_res = await shared_ai_service.generate_completion(
+        prompt=prompt,
+        system_prompt=system_prompt,
+        application_type="FMGE",
+        temperature=0.4,
+        max_tokens=300,
+    )
+    reply = str(ai_res.get("completion", "")).strip()
+
+    updated_history = list(session.chat_history or [])
+    updated_history.append({"sender": "doctor", "text": user_msg})
+    updated_history.append({"sender": "patient", "text": reply})
+    session.chat_history = updated_history
+    db.commit()
+
+    return {"success": True, "reply": reply, "chat_history": updated_history}
+
 
 @fmge_cases_router.post("/{id}/examine")
-async def examine_patient(id: str, request: ExamineRequest):
-    """Returns physical examination findings by organ system."""
-    system = request.system.upper()
-    findings = {
-        "GENERAL": "Patient is anxious, diaphoetic (cold clammy skin), pale. No jaundice, cyanosis, or pedal edema.",
-        "CVS": "S1 and S2 present. S4 gallop heard at apex. No murmur or pericardial rub. JVP is not elevated.",
-        "RS": "Bilateral vesicular breath sounds. Fine bilateral basal crepitations present at lung bases.",
-        "ABDOMEN": "Soft, non-tender, no organomegaly. Normal bowel sounds.",
-        "NEURO": "Alert, conscious, oriented x 3. Pupils equal and reactive to light. No focal neurological deficits."
-    }
+def examine_patient_system(
+    id: str,
+    payload: ExaminePayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    session = _get_owned_session(db, id, current_user.id)
+    case = db.query(FMGEClinicalCase).filter(FMGEClinicalCase.id == session.case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case definition not found.")
+
+    exam_map = case.exam_findings or {}
+    requested = payload.system.strip()
+    matched_key = None
+    for k in exam_map:
+        if k.lower() == requested.lower() or requested.lower() in k.lower():
+            matched_key = k
+            break
+
+    finding_text = (
+        exam_map[matched_key]
+        if matched_key
+        else f"No abnormal focal findings recorded on routine {requested} screening."
+    )
+
+    examined = list(session.examined_systems or [])
+    label = matched_key or requested
+    if label not in examined:
+        examined.append(label)
+        session.examined_systems = examined
+        db.commit()
+
     return {
         "success": True,
-        "system": system,
-        "finding": findings.get(system, "Unremarkable physical examination findings.")
+        "system": label,
+        "findings": finding_text,
+        "examined_systems": examined,
     }
 
-
-# ── Investigation Ordering Endpoint ────────────────────────────────
 
 @fmge_cases_router.post("/{id}/investigations")
-async def order_investigations(id: str, request: OrderInvestigationRequest):
-    """Simulates realistic lab test and radiology image reports."""
-    reports = [
-        {
-            "investigation": "12-Lead ECG",
-            "report_text": "ST-segment elevation of 2.5 mm in leads II, III, and aVF with reciprocal ST depression in I and aVL.",
-            "interpretation": "Acute Inferior Wall Myocardial Infarction (IWMI)",
-            "image_url": "https://images.unsplash.com/photo-1516549655169-df83a0774514?w=800&auto=format&fit=crop&q=80"
-        },
-        {
-            "investigation": "Serum Cardiac Biomarkers",
-            "report_text": "Troponin I: 4.8 ng/mL (Normal < 0.04 ng/mL) | CK-MB: 48 U/L (Normal < 25 U/L).",
-            "interpretation": "Markedly elevated cardiac biomarkers confirming myocardial necrosis.",
-            "image_url": None
-        },
-        {
-            "investigation": "Chest X-Ray (PA View)",
-            "report_text": "Normal cardiothoracic ratio. No pulmonary congestion or pneumothorax.",
-            "interpretation": "Unremarkable Chest X-Ray.",
-            "image_url": None
-        }
-    ]
-    return {"success": True, "ordered": request.investigations, "reports": reports}
+def order_investigations(
+    id: str,
+    payload: InvestigationPayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    session = _get_owned_session(db, id, current_user.id)
+    case = db.query(FMGEClinicalCase).filter(FMGEClinicalCase.id == session.case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case definition not found.")
 
+    requested_list = payload.tests or ([] if not payload.test_name else [payload.test_name])
+    if not requested_list:
+        raise HTTPException(status_code=400, detail="At least one investigation name is required.")
 
-# ── Evaluate Clinical Session Endpoint ──────────────────────────────
+    reports_map = _normalize_lab_reports(case.lab_reports)
+    ordered = list(session.ordered_investigations or [])
+    returned_reports: Dict[str, Any] = {}
 
-@fmge_cases_router.post("/{id}/evaluate")
-async def evaluate_clinical_case(id: str, request: SubmitDiagnosisRequest):
-    """Evaluates student's primary diagnosis, differentials, and treatment plan."""
-    correct_diagnosis = "Acute Inferior Wall Myocardial Infarction (RCA Occlusion)"
-    is_correct = "inferior" in request.primary_diagnosis.lower() or "mi" in request.primary_diagnosis.lower() or "myocardial" in request.primary_diagnosis.lower()
+    for test_req in requested_list:
+        matched_key = None
+        for k in reports_map:
+            if k.lower() == test_req.lower() or test_req.lower() in k.lower():
+                matched_key = k
+                break
+        key_name = matched_key or test_req
+        returned_reports[key_name] = (
+            reports_map[matched_key]
+            if matched_key
+            else "Within standard physiological reference limits / pending manual interpretation."
+        )
+        if key_name not in ordered:
+            ordered.append(key_name)
+
+    session.ordered_investigations = ordered
+    db.commit()
 
     return {
         "success": True,
-        "evaluation": {
-            "overall_clinical_score": 92.5 if is_correct else 55.0,
-            "diagnostic_accuracy": "100% (Correct)" if is_correct else "Incorrect Diagnosis",
-            "investigation_efficiency": "90% (Appropriate ECG & Cardiac Enzymes ordered)",
-            "unnecessary_investigations": [],
-            "treatment_plan_accuracy": "94% (Appropriate Aspirin + Clopidogrel + Heparin + Emergency PCI pathway)",
-            "correct_primary_diagnosis": correct_diagnosis,
-            "evidence_based_feedback": "Excellent diagnostic reasoning! ST elevation in leads II, III, aVF represents Inferior Wall MI (RCA occlusion). Immediate dual antiplatelet therapy and primary PCI are the gold-standard interventions.",
-            "learning_points": [
-                "Inferior Wall MI is supplied by Right Coronary Artery (RCA) in 85-90% of cases.",
-                "Always check right-sided ECG leads (V3R, V4R) if RV infarction is suspected before giving Nitrates."
-            ]
-        }
+        "reports": returned_reports,
+        "ordered_investigations": ordered,
     }
 
 
-# ── Analytics Endpoint ──────────────────────────────────────────────
+@fmge_cases_router.post("/{id}/evaluate")
+async def evaluate_clinical_submission(
+    id: str,
+    payload: EvaluateCasePayload,
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    session = _get_owned_session(db, id, current_user.id)
+    case = db.query(FMGEClinicalCase).filter(FMGEClinicalCase.id == session.case_id).first()
+    if not case:
+        raise HTTPException(status_code=404, detail="Case definition not found.")
 
-@fmge_cases_router.get("/analytics")
-async def get_clinical_analytics():
-    """Returns clinical reasoning metrics and diagnostic accuracy history."""
+    prompt = (
+        f"Evaluate this FMGE candidate's clinical case workup and respond strictly in JSON with keys: "
+        f"diagnostic_accuracy_score (0-100 int), history_score (0-100 int), exam_score (0-100 int), "
+        f"treatment_score (0-100 int), overall_score (0-100 float), diagnosis_correct (bool), "
+        f"feedback (string), missed_steps (list of strings), key_takeaways (list of strings).\n\n"
+        f"Case Title: {case.title}\n"
+        f"Correct Diagnosis: {case.correct_diagnosis}\n"
+        f"Expected Learning Points: {json.dumps(case.learning_points or [])}\n"
+        f"Candidate Chat Questions Asked: {json.dumps([m.get('text') for m in (session.chat_history or []) if m.get('sender') == 'doctor'])}\n"
+        f"Candidate Examined Systems: {json.dumps(session.examined_systems or [])}\n"
+        f"Candidate Ordered Investigations: {json.dumps(session.ordered_investigations or [])}\n"
+        f"Candidate Submitted Diagnosis: {payload.primary_diagnosis}\n"
+        f"Candidate Treatment Plan: {payload.treatment_plan}"
+    )
+    ai_res = await shared_ai_service.generate_completion(
+        prompt=prompt,
+        system_prompt="You are a senior NBE clinical examiner evaluating an FMGE medical student.",
+        application_type="FMGE",
+        temperature=0.2,
+        max_tokens=900,
+        response_json=True,
+    )
+    raw = str(ai_res.get("completion", ""))
+    eval_data = parse_ai_json(raw)
+    if not isinstance(eval_data, dict):
+        eval_data = {
+            "overall_score": 0.0,
+            "diagnosis_correct": case.correct_diagnosis.lower() in payload.primary_diagnosis.lower(),
+            "feedback": raw,
+            "missed_steps": [],
+            "key_takeaways": case.learning_points or [],
+        }
+
+    overall_score = float(eval_data.get("overall_score", 0.0))
+    session.primary_diagnosis = payload.primary_diagnosis.strip()
+    session.treatment_plan = payload.treatment_plan.strip()
+    session.score = overall_score
+    session.evaluation_json = eval_data
+    session.status = "completed"
+    session.completed_at = datetime.utcnow()
+    db.commit()
+
     return {
         "success": True,
-        "analytics": {
-            "cases_completed": 14,
-            "diagnostic_accuracy_pct": 88.4,
-            "reasoning_score_avg": 91.2,
-            "investigation_efficiency_pct": 86.5,
-            "emergency_success_rate_pct": 92.0,
-            "strongest_specialty": "Cardiology & Emergency Medicine",
-            "weakest_specialty": "Pediatric Airway Emergencies"
-        }
+        "session_id": session.id,
+        "overall_score": overall_score,
+        "correct_diagnosis": case.correct_diagnosis,
+        "learning_points": case.learning_points or [],
+        "evaluation": eval_data,
+    }
+
+
+@fmge_cases_router.get("/analytics")
+def get_clinical_case_analytics(
+    current_user: FMGEUserProfile = Depends(get_fmge_current_user),
+    db: Session = Depends(get_db),
+):
+    completed = (
+        db.query(FMGEClinicalSession)
+        .filter(FMGEClinicalSession.user_id == current_user.id, FMGEClinicalSession.status == "completed")
+        .order_by(FMGEClinicalSession.completed_at.desc())
+        .all()
+    )
+    avg_score = round(sum(s.score or 0.0 for s in completed) / len(completed), 1) if completed else 0.0
+    return {
+        "success": True,
+        "total_completed": len(completed),
+        "average_score_pct": avg_score,
+        "sessions": [
+            {
+                "id": s.id,
+                "case_id": s.case_id,
+                "submitted_diagnosis": s.primary_diagnosis,
+                "score": round(s.score or 0.0, 1),
+                "completed_at": s.completed_at.isoformat() if s.completed_at else None,
+            }
+            for s in completed
+        ],
     }

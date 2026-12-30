@@ -71,12 +71,29 @@ def match_scholarships(
         )
 
 
-        insurance = payload.get("insurance", 0.0)
-        misc = payload.get("misc_expenses", 0.0)
+@router.post("/api/scholarships/funding-plan")
+def calculate_funding_plan(
+    payload: Dict,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Calculates study abroad funding gaps and generates an AI readiness report.
+    """
+    if current_user.get("sub") == "guest_user":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    user_id = current_user.get("sub")
+    try:
+        tuition = float(payload.get("tuition_fee") or 0.0)
+        living = float(payload.get("living_cost") or 0.0)
+        travel = float(payload.get("travel_cost") or 0.0)
+        visa = float(payload.get("visa_cost") or 0.0)
+        insurance = float(payload.get("insurance") or 0.0)
+        misc = float(payload.get("misc_expenses") or 0.0)
 
-        scholarship_amt = payload.get("scholarship_amount", 0.0)
-        loan = payload.get("loan_amount", 0.0)
-        savings = payload.get("savings", 0.0)
+        scholarship_amt = float(payload.get("scholarship_amount") or 0.0)
+        loan = float(payload.get("loan_amount") or 0.0)
+        savings = float(payload.get("savings") or 0.0)
 
         total_cost = tuition + living + travel + visa + insurance + misc
         total_available = scholarship_amt + loan + savings

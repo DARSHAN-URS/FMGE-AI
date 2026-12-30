@@ -11,7 +11,7 @@ export function getApiBaseUrl(): string {
 /**
  * Authenticated fetch helper for FMGE AI that automatically attaches:
  * - Content-Type: application/json
- * - Authorization: Bearer <supabase_access_token> or dev fallback
+ * - Authorization: Bearer <supabase_access_token>
  */
 export async function authenticatedFetch(
   endpoint: string,
@@ -30,8 +30,6 @@ export async function authenticatedFetch(
     } catch (e) {
       console.warn("Could not retrieve Supabase session token:", e);
     }
-  } else if (typeof window !== "undefined") {
-    token = "fmge-dev-token";
   }
 
   const headers = new Headers(options.headers || {});

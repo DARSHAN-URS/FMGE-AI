@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, ForeignKey, JSON
+from sqlalchemy import Column, String, Float, Integer, Boolean, DateTime, ForeignKey, JSON, Text
 from sqlalchemy.orm import relationship
 from datetime import datetime
 from .database import Base
@@ -1101,7 +1101,7 @@ class ExplorerComparison(Base):
 
 
 # ============================================================
-# KNOWLEDGE CENTER — Article and Content Models
+# KNOWLEDGE CENTER - Article and Content Models
 # ============================================================
 
 
@@ -1550,4 +1550,19 @@ class UserCountryTier(Base):
     purchase_date = Column(DateTime, default=datetime.utcnow)
     payment_id = Column(String(100), nullable=True)
     expiry = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ContactInquiry(Base):
+    __tablename__ = "contact_inquiries"
+
+    id = Column(String(36), primary_key=True, default=generate_uuid)
+    user_id = Column(String(100), nullable=True, index=True)
+    name = Column(String(150), nullable=False)
+    email = Column(String(180), nullable=False)
+    phone = Column(String(40), nullable=True)
+    subject = Column(String(150), nullable=False, default="General Support Inquiry")
+    message = Column(Text, nullable=False)
+    status = Column(String(30), default="received")
+    email_dispatched = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)

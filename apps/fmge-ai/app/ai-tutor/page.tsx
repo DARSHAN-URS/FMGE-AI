@@ -1,15 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { SidebarLayout } from "@/components/dashboard/SidebarLayout";
-import { ImageZoomModal } from "@/components/qbank/ImageZoomModal";
-import {
-  Bot, Send, Mic, MicOff, Volume2, Image as ImageIcon, Sparkles, BookOpen,
-  Layers, CheckCircle2, History, Bookmark, Plus, FileText, ArrowRight
-} from "lucide-react";
-
+import { Bot, Send, Mic, MicOff, Volume2, Layers, BookOpen, AlertCircle, FileText } from "lucide-react";
 import { sendTutorMessage } from "@/services/fmge_tutor";
+import { authenticatedFetch } from "@/lib/api";
 import { useAuth } from "@/components/common/AuthContext";
 
 interface ChatMessage {
@@ -23,136 +19,191 @@ interface ChatMessage {
 export default function AITutorWorkspacePage() {
   const { user } = useAuth();
   const [teachingMode, setTeachingMode] = useState("Professor Mode");
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [inputMsg, setInputMsg] = useState("");
+  const [sending, setSending] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const [audioPlaying, setAudioPlaying] = useState(false);
-  const [showImageZoom, setShowImageZoom] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const recognitionRef = useRef<any>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
-      id: "m1",
+      id: "welcome",
       sender: "tutor",
-      text: "### Welcome to FMGE AI Medical Tutor 🩺\n\nI am your 24/7 personal professor. I am aware of your **FMGE Dec 2026** target, your 7-day study streak, and your current priority revision areas in **Pharmacology** and **Community Medicine**.\n\nHow can I help you today? You can ask a concept, upload a medical image (ECG, X-Ray, Pathology), or use voice commands!",
+      text: "Welcome to FMGE AI Medical Tutor. Ask a question on any of the 19 MBBS subjects, ECG findings, pharmacology mechanisms, or clinical vignettes.",
       citations: [],
-      followUps: ["Explain Digoxin Toxicity ECG Signs", "What is the NPH Triad in Neurology?", "Generate 5 Flashcards on Antiarrhythmics"]
-    }
+      followUps: [],
+    },
   ]);
+
+  useEffect(() => {
+    authenticatedFetch("/api/fmge/ai-tutor/conversations")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const latest = data?.conversations?.[0];
+        if (latest && Array.isArray(latest.messages) && latest.messages.length > 0) {
+          setConversationId(latest.id);
+          setMessages(
+            latest.messages.map((m: any, idx: number) => ({
+              id: `hist-${idx}`,
+              sender: m.sender === "user" ? "user" : "tutor",
+              text: m.text,
+              citations: m.citations || [],
+              followUps: m.follow_ups || [],
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleToggleVoiceInput = () => {
+    setError(null);
+    if (isRecording && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setError("Speech recognition is not supported in this browser. Please type your medical question.");
+      return;
+    }
+    const recognition = new SpeechRec();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.onresult = (event: any) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        setInputMsg((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+      setIsRecording(false);
+    };
+    recognition.onerror = () => {
+      setError("Microphone voice capture failed or was denied.");
+      setIsRecording(false);
+    };
+    recognition.onend = () => setIsRecording(false);
+    recognitionRef.current = recognition;
+    setIsRecording(true);
+    recognition.start();
+  };
+
+  const handleSpeakLatestReply = () => {
+    const lastTutor = [...messages].reverse().find((m) => m.sender === "tutor");
+    if (!lastTutor || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setError("Text-to-speech playback is not supported in this browser.");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(lastTutor.text));
+  };
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputMsg.trim()) return;
+    if (!inputMsg.trim() || sending) return;
 
-    const userText = inputMsg;
-    setMessages((prev) => [
-      ...prev,
-      { id: `u-${Date.now()}`, sender: "user", text: userText, citations: [], followUps: [] }
-    ]);
+    const userText = inputMsg.trim();
     setInputMsg("");
+    setError(null);
+    setSending(true);
+    setMessages((prev) => [...prev, { id: `u-${Date.now()}`, sender: "user", text: userText }]);
 
     try {
-      const response = await sendTutorMessage({
-        user_id: user?.id || "student-default",
-        message: userText,
-        mode: teachingMode,
+      const res: any = await authenticatedFetch("/api/fmge/ai-tutor/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          user_id: user?.id || "",
+          message: userText,
+          mode: teachingMode,
+          conversation_id: conversationId || undefined,
+        }),
+      }).then(async (r) => {
+        const json = await r.json();
+        if (!r.ok) throw new Error(json.detail || `Tutor API error (HTTP ${r.status})`);
+        return json;
       });
 
+      if (res.conversation_id) setConversationId(res.conversation_id);
       setMessages((prev) => [
         ...prev,
         {
           id: `t-${Date.now()}`,
           sender: "tutor",
-          text: response.reply,
-          citations: response.citations || [],
-          followUps: response.follow_ups || [],
+          text: res.reply,
+          citations: res.citations || [],
+          followUps: res.follow_ups || [],
         },
       ]);
-    } catch (err) {
-      console.warn("AI Tutor backend chat error:", err);
-      // Fallback contextual response
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `t-${Date.now()}`,
-          sender: "tutor",
-          text: `### FMGE AI Clinical Guidance on ${userText}\n\nFor the NBE examination, high-yield diagnostic features and drug of choice guidelines are the primary focal points.\n\nKey takeaways:\n1. First-line management according to standard protocol\n2. Primary contraindications and toxicity profiles\n3. High-probability examination distractors`,
-          citations: [{ source: "Harrison's Principles of Internal Medicine (21st Ed)", chapter: "Clinical Practice Guidelines" }],
-          followUps: ["Explain first-line management protocol", "Generate 5 High-Yield Flashcards", "Attempt related QBank questions"],
-        },
-      ]);
+    } catch (err: any) {
+      setError(err?.message || "AI Medical Tutor is unavailable.");
+    } finally {
+      setSending(false);
     }
   };
 
   return (
     <SidebarLayout>
       <div className="space-y-6 max-w-7xl">
-        
-        {/* Header Bar */}
         <div className="glass-panel p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-teal-600 dark:bg-teal-500 text-white font-bold flex items-center justify-center shadow-md">
+            <div className="w-10 h-10 rounded-xl bg-teal-600 text-white flex items-center justify-center">
               <Bot className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="font-extrabold text-base text-slate-900 dark:text-white">AI Medical Tutor & Doubt Solver</h1>
-              <p className="text-xs text-slate-500">24/7 Context-Aware Professor • Harrison & Robbins Reference Engine</p>
+              <h1 className="font-extrabold text-base">AI Medical Tutor &amp; Doubt Solver</h1>
+              <p className="text-xs text-slate-500">Backed by live LLM medical reasoning &amp; persisted conversation history</p>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
-            <Link
-              href="/ai-tutor/flashcards"
-              className="px-3.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 flex items-center gap-1.5"
-            >
+            <Link href="/ai-tutor/flashcards" className="px-3.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold flex items-center gap-1.5">
               <Layers className="w-4 h-4 text-teal-600" />
               <span>AI Flashcards</span>
             </Link>
-
-            <Link
-              href="/ai-tutor/quiz"
-              className="px-3.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 flex items-center gap-1.5"
-            >
+            <Link href="/ai-tutor/quiz" className="px-3.5 py-1.5 rounded-xl border border-slate-200 text-xs font-bold flex items-center gap-1.5">
               <BookOpen className="w-4 h-4 text-amber-600" />
               <span>AI Quiz Generator</span>
             </Link>
           </div>
         </div>
 
-        {/* Split Screen Workspace */}
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          
-          {/* Left Column: Conversational AI Chat Engine */}
-          <div className="lg:col-span-8 glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4 flex flex-col min-h-[580px]">
-            
-            {/* Chat Stream Area */}
-            <div className="flex-1 space-y-4 overflow-y-auto max-h-[440px] p-2">
+          <div className="lg:col-span-8 glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4 flex flex-col min-h-[540px]">
+            <div className="flex-1 space-y-4 overflow-y-auto max-h-[420px] p-2">
               {messages.map((m) => (
                 <div key={m.id} className={`flex flex-col ${m.sender === "user" ? "items-end" : "items-start"}`}>
-                  <div className={`p-4 rounded-2xl max-w-[90%] text-xs leading-relaxed space-y-2 ${
-                    m.sender === "user"
-                      ? "bg-teal-600 text-white font-medium shadow-sm"
-                      : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 shadow-sm"
-                  }`}>
+                  <div
+                    className={`p-4 rounded-2xl max-w-[90%] text-xs leading-relaxed space-y-2 ${
+                      m.sender === "user"
+                        ? "bg-teal-600 text-white"
+                        : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                    }`}
+                  >
                     <p className="whitespace-pre-line">{m.text}</p>
-
-                    {/* Textbook Citations */}
                     {m.citations && m.citations.length > 0 && (
-                      <div className="mt-3 pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1 text-[10px] text-slate-500">
-                        <span className="font-bold text-teal-600 uppercase">Textbook Reference:</span>
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-[10px] text-slate-500">
                         {m.citations.map((c, ci) => (
                           <div key={ci}>• {c.source} ({c.chapter})</div>
                         ))}
                       </div>
                     )}
                   </div>
-
-                  {/* Follow Up Chips */}
                   {m.followUps && m.followUps.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2 max-w-[90%]">
+                    <div className="flex flex-wrap gap-1.5 mt-2">
                       {m.followUps.map((fu, idx) => (
                         <button
                           key={idx}
+                          type="button"
                           onClick={() => setInputMsg(fu)}
-                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100"
+                          className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-teal-50 dark:bg-teal-950 text-teal-700 border border-teal-200"
                         >
                           + {fu}
                         </button>
@@ -161,115 +212,69 @@ export default function AITutorWorkspacePage() {
                   )}
                 </div>
               ))}
+              {sending && <div className="text-xs text-teal-600">Generating clinical explanation...</div>}
             </div>
 
-            {/* Input Controls Bar */}
-            <form onSubmit={handleSendMessage} className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={inputMsg}
-                  onChange={(e) => setInputMsg(e.target.value)}
-                  placeholder="Ask any medical doubt, disease, drug mechanism, or clinical case..."
-                  className="flex-1 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-teal-500"
-                />
-
-                {/* Voice Microphone Toggle */}
-                <button
-                  type="button"
-                  onClick={() => setIsRecording(!isRecording)}
-                  className={`p-3 rounded-xl border transition-all ${
-                    isRecording ? "bg-rose-600 text-white animate-pulse" : "bg-white dark:bg-slate-900 border-slate-200 text-slate-600 hover:text-teal-600"
-                  }`}
-                  title="Voice Input (Speech-to-Text)"
-                >
-                  {isRecording ? <Mic className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                </button>
-
-                {/* Audio Speech Playback Toggle */}
-                <button
-                  type="button"
-                  onClick={() => setAudioPlaying(!audioPlaying)}
-                  className={`p-3 rounded-xl border transition-all ${
-                    audioPlaying ? "bg-teal-600 text-white" : "bg-white dark:bg-slate-900 border-slate-200 text-slate-600"
-                  }`}
-                  title="Text-to-Speech Audio Playback"
-                >
-                  <Volume2 className="w-4 h-4" />
-                </button>
-
-                {/* Medical Image Upload Analyzer */}
-                <button
-                  type="button"
-                  onClick={() => setShowImageZoom(true)}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 hover:text-teal-600"
-                  title="Upload ECG / Radiology Image"
-                >
-                  <ImageIcon className="w-4 h-4" />
-                </button>
-
-                <button
-                  type="submit"
-                  className="px-6 py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-md shadow-teal-600/20 flex items-center gap-1.5"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Ask AI</span>
-                </button>
-              </div>
+            <form onSubmit={handleSendMessage} className="flex gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <input
+                type="text"
+                value={inputMsg}
+                onChange={(e) => setInputMsg(e.target.value)}
+                placeholder="Ask any medical question..."
+                className="flex-1 px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleToggleVoiceInput}
+                className={`p-3 rounded-xl border ${isRecording ? "bg-rose-600 text-white" : "bg-white dark:bg-slate-900 border-slate-200"}`}
+                title="Voice Input"
+              >
+                {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleSpeakLatestReply}
+                className="p-3 rounded-xl border border-slate-200 bg-white dark:bg-slate-900"
+                title="Read Aloud"
+              >
+                <Volume2 className="w-4 h-4" />
+              </button>
+              <button
+                type="submit"
+                disabled={sending}
+                className="px-5 py-3 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5"
+              >
+                <Send className="w-4 h-4" />
+                <span>Ask AI</span>
+              </button>
             </form>
-
           </div>
 
-          {/* Right Column: Teaching Mode & Side Tools */}
           <div className="lg:col-span-4 space-y-4">
-            
-            {/* Teaching Mode Selector */}
             <div className="glass-panel p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
-              <h4 className="font-bold text-xs text-slate-900 dark:text-white">AI Teaching Mode</h4>
-              <div className="space-y-1.5">
-                {["Professor Mode", "Clinical Mode", "FMGE Exam Mode", "Rapid Revision Mode", "Socratic Method"].map((mode) => (
-                  <button
-                    key={mode}
-                    onClick={() => setTeachingMode(mode)}
-                    className={`w-full text-left p-2.5 rounded-xl text-xs font-bold transition-all ${
-                      teachingMode === mode
-                        ? "bg-teal-600 text-white shadow"
-                        : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300"
-                    }`}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
+              <h4 className="font-bold text-xs">AI Teaching Mode</h4>
+              {["Professor Mode", "Clinical Mode", "FMGE Exam Mode", "Rapid Revision Mode", "Socratic Method"].map((mode) => (
+                <button
+                  key={mode}
+                  onClick={() => setTeachingMode(mode)}
+                  className={`w-full text-left p-2.5 rounded-xl text-xs font-bold ${
+                    teachingMode === mode ? "bg-teal-600 text-white" : "bg-white dark:bg-slate-900 border border-slate-200"
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
             </div>
-
-            {/* Generated Notes Quick Action */}
             <div className="glass-panel p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
-              <h4 className="font-bold text-xs text-slate-900 dark:text-white">Export Doubt Notes</h4>
-              <p className="text-[11px] text-slate-500">Save this conversation into your personal medical notes workspace.</p>
-              <Link
-                href="/notes"
-                className="w-full py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow"
-              >
+              <h4 className="font-bold text-xs">Export to Notes</h4>
+              <Link href="/notes" className="w-full py-2 rounded-xl bg-slate-900 text-white text-xs font-bold flex items-center justify-center gap-1.5">
                 <FileText className="w-3.5 h-3.5" />
-                <span>Save to Medical Notes</span>
+                <span>Open Personal Notes</span>
               </Link>
             </div>
-
           </div>
-
         </div>
-
       </div>
-
-      {/* Image Modal Preview */}
-      {showImageZoom && (
-        <ImageZoomModal
-          imageUrl="https://images.unsplash.com/photo-1516549655169-df83a0774514?w=800&auto=format&fit=crop&q=80"
-          title="Uploaded ECG Image — Digoxin Reverse Tick Sign"
-          onClose={() => setShowImageZoom(false)}
-        />
-      )}
     </SidebarLayout>
   );
 }

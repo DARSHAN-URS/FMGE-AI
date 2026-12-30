@@ -10,7 +10,9 @@ const WORKSPACE_ROUTES = [
   "/dashboard", "/analytics", "/planner", "/clinical-cases",
   "/images", "/bookmarks", "/notes", "/achievements",
   "/institution", "/admin", "/profile", "/revision",
-  "/certificates", "/settings", "/subscription"
+  "/certificates", "/settings", "/subscription", "/qbank",
+  "/mocks", "/ai-tutor", "/notifications", "/portfolio",
+  "/invoices", "/faculty"
 ];
 
 export function Navbar() {

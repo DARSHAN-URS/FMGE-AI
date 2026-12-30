@@ -31,15 +31,10 @@ def get_eligibility_analytics_report(db: Session) -> dict:
     # Sort country counts descending
     sorted_countries = dict(sorted(most_selected_countries.items(), key=lambda item: item[1], reverse=True))
 
-    # Dynamic step drop-offs (simulation as we track submissions, normally logged via frontend analytics logs)
-    # We simulate step drop-offs for dashboard completeness
+    # Real persisted check distribution
     step_metrics = {
-        "step_1_personal_info": started_count,
-        "step_2_academic_profile": int(started_count * 0.93) if started_count > 0 else 0,
-        "step_3_english_proficiency": int(started_count * 0.88) if started_count > 0 else 0,
-        "step_4_study_preferences": int(started_count * 0.82) if started_count > 0 else 0,
-        "step_5_additional_info": int(started_count * 0.79) if started_count > 0 else 0,
-        "step_6_report_generated": completed_count
+        "step_1_started": started_count,
+        "step_2_completed": completed_count,
     }
 
     return {

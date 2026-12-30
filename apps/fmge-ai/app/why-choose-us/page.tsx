@@ -4,13 +4,13 @@ import { Check, X, ArrowRight, ShieldCheck, Zap } from "lucide-react";
 
 export default function WhyChooseUsPage() {
   const comparison = [
-    { feature: "Question Bank Size", traditional: "5,000 Static MCQs", fmge_ai: "15,000+ AI Adaptive QBank" },
-    { feature: "CBT Mock Exam Interface", traditional: "Basic PDF / Web Quiz", fmge_ai: "Authentic NBE 300-Q CBT Engine" },
-    { feature: "Doubt Clearing", traditional: "24-48 Hour Forum Delay", fmge_ai: "Instant 24/7 Medical AI Tutor" },
+    { feature: "Question Bank Engine", traditional: "Static PDFs & Paper Keys", fmge_ai: "Interactive NBE Pattern QBank & Rationales" },
+    { feature: "CBT Mock Exam Interface", traditional: "Basic PDF / Web Quiz", fmge_ai: "Timed NBE CBT Engine" },
+    { feature: "Doubt Clearing", traditional: "24-48 Hour Forum Delay", fmge_ai: "Live LLM Medical AI Tutor" },
     { feature: "Study Planning", traditional: "Fixed Static Timetable", fmge_ai: "Adaptive AI Daily Revision Generator" },
-    { feature: "Weak Topic Analysis", traditional: "Manual Marking", fmge_ai: "19-Subject AI Radar & Pass Probability" },
-    { feature: "Image-Based Questions (IBQs)", traditional: "Limited Low-Res Images", fmge_ai: "4,500+ Radiology & Pathology Image Bank" },
-    { feature: "Cost", traditional: "₹40,000 - ₹80,000 / year", fmge_ai: "Starts at ₹2,999 / 6 months" },
+    { feature: "Weak Topic Analysis", traditional: "Manual Marking", fmge_ai: "19-Subject Accuracy Matrix & Score Modeler" },
+    { feature: "Image-Based Questions (IBQs)", traditional: "Limited Low-Res Images", fmge_ai: "Interactive PACS Viewer & Bounding-Box Grader" },
+    { feature: "Cost", traditional: "₹40,000 - ₹80,000 / year", fmge_ai: "Free Tier + Transparent Monthly Plans" },
   ];
 
   return (
@@ -23,7 +23,7 @@ export default function WhyChooseUsPage() {
           Why Choose <span className="gradient-text">FMGE AI</span> vs Traditional Coaching?
         </h1>
         <p className="text-slate-600 dark:text-slate-300 text-base">
-          See how AI-driven personalized revision produces 4x higher pass rates compared to generic offline lectures.
+          Compare structured, data-driven AI preparation and CBT practice with traditional offline coaching.
         </p>
       </div>
 

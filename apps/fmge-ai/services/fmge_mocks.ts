@@ -94,7 +94,7 @@ export async function submitMockTest(payload: {
 
 export async function fetchLeaderboard(): Promise<any[]> {
   const res = await authenticatedFetch("/api/fmge/mock-tests/leaderboard");
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error("Failed to load leaderboard");
   const data = await res.json();
   return data.leaderboard || [];
 }

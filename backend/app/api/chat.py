@@ -53,11 +53,13 @@ async def send_chat_message(
     Core conversation streaming handler. Initiates or resumes a chat session,
     persists messages, and streams the assistant response using SSE / streaming response.
     """
-    if current_user.get("sub") == "guest_user":
+    if not current_user.get("sub") or current_user.get("sub") in ("guest_user", "demo_user"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    
+
+    chat_service.ensure_configured()
+
     user_id = current_user.get("sub")
-    user_email = current_user.get("email") or "student@auraroutes.com"
+    user_email = current_user.get("email") or ""
     session_id = payload.session_id
 
     # Create new session if none provided
@@ -370,11 +372,13 @@ async def regenerate_chat_message(
     """
     Deletes last assistant message and streams new response for last user message.
     """
-    if current_user.get("sub") == "guest_user":
+    if not current_user.get("sub") or current_user.get("sub") in ("guest_user", "demo_user"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    
+
+    chat_service.ensure_configured()
+
     user_id = current_user.get("sub")
-    user_email = current_user.get("email") or "student@auraroutes.com"
+    user_email = current_user.get("email") or ""
     session_id = payload.session_id
 
     session = db.query(ChatSession).filter(ChatSession.id == session_id, ChatSession.user_id == user_id).first()

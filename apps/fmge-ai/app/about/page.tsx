@@ -45,9 +45,9 @@ export default function AboutPage() {
           <div className="w-12 h-12 rounded-2xl bg-teal-950/80 text-teal-400 border border-teal-800 flex items-center justify-center font-bold">
             <Award className="w-6 h-6" />
           </div>
-          <h3 className="font-extrabold text-lg text-white">Proven 89.4% Pass Rate</h3>
+          <h3 className="font-extrabold text-lg text-white">Measured Readiness Tracking</h3>
           <p className="text-xs text-slate-300 leading-relaxed">
-            While national FMGE pass rates hover around 22%, students who complete FMGE AI's 10 Grand Tests achieve an average pass rate of 89.4%.
+            Every QBank attempt and NBE-pattern CBT mock test is graded and benchmarked against the 150/300 NBE passing threshold.
           </p>
         </div>
       </div>
@@ -55,7 +55,7 @@ export default function AboutPage() {
       <div className="p-10 rounded-3xl bg-teal-950/90 border border-teal-800 text-white text-center space-y-4 shadow-2xl">
         <h2 className="text-2xl font-black text-white">Ready to Clear Your FMGE Exam?</h2>
         <p className="text-teal-200 text-sm max-w-xl mx-auto leading-relaxed">
-          Join 14,000+ medical graduates from Russia, Georgia, Philippines, Uzbekistan, Kazakhstan, Ukraine, and China.
+          Built for foreign medical graduates from Russia, Georgia, Philippines, Uzbekistan, Kazakhstan, Ukraine, and worldwide.
         </p>
         <Link
           href="/register"

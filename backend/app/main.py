@@ -26,14 +26,16 @@ from .api.fmge import fmge_router
 
 # ─── Seed Services ────────────────────────────────────────────────────────────
 from .services.payment_service import (
-    seed_initial_services, seed_dashboard_defaults, seed_universities,
-    seed_applications, seed_scholarships, seed_whatsapp_defaults,
+    seed_initial_services, seed_universities,
+    seed_scholarships, seed_whatsapp_defaults,
     seed_indian_colleges, seed_mbbs_universities
 )
 from .services.explorer_service import seed_explorer_data
 from .services.knowledge_service import seed_knowledge_data
-from .services.communication_service import seed_communication_data
 from .services.nursepass_service import seed_nursepass_data
+from .services.fmge_service import seed_fmge_data
+from . import models, models_nursepass, models_fmge
+from sqlalchemy import inspect, text
 
 # ─── Logger ───────────────────────────────────────────────────────────────────
 logging.basicConfig(level=logging.INFO)
@@ -43,19 +45,28 @@ logger = logging.getLogger(__name__)
 try:
     logger.info("Initializing database schemas...")
     Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+    if inspector.has_table("nursepass_user_profiles"):
+        cols = {c["name"] for c in inspector.get_columns("nursepass_user_profiles")}
+        if "is_suspended" not in cols:
+            default_sql = "FALSE" if engine.dialect.name == "postgresql" else "0"
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE nursepass_user_profiles ADD COLUMN is_suspended BOOLEAN DEFAULT {default_sql}"))
     logger.info("Database initialized successfully.")
+    fmge_db = SessionLocal()
+    try:
+        seed_fmge_data(fmge_db)
+    finally:
+        fmge_db.close()
 
     db = SessionLocal()
     try:
         seed_initial_services(db)
-        seed_dashboard_defaults(db)
         seed_universities(db)
-        seed_applications(db)
         seed_scholarships(db)
         seed_whatsapp_defaults(db)
         seed_explorer_data(db)
         seed_knowledge_data(db)
-        seed_communication_data(db)
         seed_indian_colleges(db)
         seed_mbbs_universities(db)
         seed_nursepass_data(db)
@@ -122,7 +133,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.include_router(aura_router)
 app.include_router(nursepass_router)
 app.include_router(common_router)
-app.include_router(fmge_router)
+if settings.enable_fmge:
+    app.include_router(fmge_router)
 
 # ─── Root & Suite-Level Endpoints ─────────────────────────────────────────────
 @app.get("/health", tags=["Health"])
@@ -146,6 +158,6 @@ def root():
         "products": {
             "aura_routes": {"health": "/api/aura/health", "docs": "https://auraroutes.com"},
             "nursepass": {"health": "/api/nursepass/health", "docs": "https://nursepass.com"},
-            "fmge_ai": {"health": "/api/fmge/health", "status": "coming_soon"}
+            "fmge_ai": {"health": "/api/fmge/health", "docs": "https://fmge.auraroutes.com"}
         }
     }

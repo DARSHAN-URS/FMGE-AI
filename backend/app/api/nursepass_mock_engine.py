@@ -220,7 +220,10 @@ def get_mock_test_session(
     db: Session = Depends(get_db)
 ):
     """Fetches active test session questions and current answers."""
-    session = db.query(NursePassMockTestSession).filter(NursePassMockTestSession.id == session_id).first()
+    session = db.query(NursePassMockTestSession).filter(
+        NursePassMockTestSession.id == session_id,
+        NursePassMockTestSession.user_id == current_user.id
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Mock session not found")
 
@@ -266,8 +269,11 @@ def autosave_mock_test_session(
     current_user: NursePassUserProfile = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Auto-saves user selected answers and time remaining every 10 seconds."""
-    session = db.query(NursePassMockTestSession).filter(NursePassMockTestSession.id == session_id).first()
+    """Auto-saves user selected answers and time remaining."""
+    session = db.query(NursePassMockTestSession).filter(
+        NursePassMockTestSession.id == session_id,
+        NursePassMockTestSession.user_id == current_user.id
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Mock session not found")
 
@@ -285,8 +291,11 @@ def submit_mock_test_session(
     current_user: NursePassUserProfile = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Submits test session, calculates score %, evaluates pass/fail status, and generates AI readiness score."""
-    session = db.query(NursePassMockTestSession).filter(NursePassMockTestSession.id == session_id).first()
+    """Submits test session, calculates score %, evaluates pass/fail status, and generates readiness score."""
+    session = db.query(NursePassMockTestSession).filter(
+        NursePassMockTestSession.id == session_id,
+        NursePassMockTestSession.user_id == current_user.id
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Mock session not found")
 
@@ -325,7 +334,8 @@ def submit_mock_test_session(
     score_pct = round((correct_count / total_q) * 100, 1)
 
     pass_status = "High Pass" if score_pct >= 80 else "Passed" if score_pct >= 70 else "Borderline" if score_pct >= 60 else "Fail"
-    ai_readiness_score = round(min(score_pct * 1.05, 99.0), 1)
+    ai_readiness_score = round(min(score_pct, 100.0), 1)
+    elapsed_mins = max(1, int((datetime.utcnow() - session.created_at).total_seconds() // 60)) if session.created_at else 1
 
     # Subject scores breakdown
     subject_scores = {}
@@ -346,13 +356,20 @@ def submit_mock_test_session(
         skipped_count=skipped_count,
         pass_status=pass_status,
         ai_readiness_score=ai_readiness_score,
-        percentile_rank=round(score_pct * 0.95 + 10, 1),
-        time_taken_mins=max(1, int((1800 - session.time_remaining_secs) / 60)),
+        percentile_rank=round(score_pct, 1),
+        time_taken_mins=elapsed_mins,
         subject_scores_json=subject_scores,
         ai_feedback_json={
-            "summary": f"Great clinical performance! You demonstrated strong reasoning in {list(subject_corrects.keys())[0] if subject_corrects else 'General Nursing'}.",
-            "advice": "Focus on high-alert pharmacology dosage calculations and EKG arrhythmia scenarios before your target exam date."
-        }
+            "summary": (
+                f"Scored {score_pct}% ({correct_count}/{total_q} correct). "
+                f"Strongest subject: {max(subject_scores.items(), key=lambda kv: kv[1]['pct'])[0] if subject_scores else 'N/A'}."
+            ),
+            "advice": (
+                "Review incorrect question rationales and target subjects below 70% accuracy."
+                if incorrect_count > 0
+                else "Strong accuracy across all tested items. Continue advancing to full-length timed simulations."
+            ),
+        },
     )
 
     db.add(result)
@@ -373,11 +390,15 @@ def get_mock_test_results(
     db: Session = Depends(get_db)
 ):
     """Fetches completed test result analytics and evaluation summary."""
-    result = db.query(NursePassMockResultSummary).filter(NursePassMockResultSummary.session_id == session_id).first()
+    result = db.query(NursePassMockResultSummary).filter(
+        NursePassMockResultSummary.session_id == session_id,
+        NursePassMockResultSummary.user_id == current_user.id
+    ).first()
     if not result:
         raise HTTPException(status_code=404, detail="Test results not found")
 
     return {"status": "success", "result": result}
+
 
 @router.get("/review/{session_id}")
 def get_mock_test_review(
@@ -386,7 +407,10 @@ def get_mock_test_review(
     db: Session = Depends(get_db)
 ):
     """Fetches detailed question-by-question review with clinical rationales."""
-    session = db.query(NursePassMockTestSession).filter(NursePassMockTestSession.id == session_id).first()
+    session = db.query(NursePassMockTestSession).filter(
+        NursePassMockTestSession.id == session_id,
+        NursePassMockTestSession.user_id == current_user.id
+    ).first()
     if not session:
         raise HTTPException(status_code=404, detail="Mock session not found")
 

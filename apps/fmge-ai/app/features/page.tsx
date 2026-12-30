@@ -7,7 +7,7 @@ export default function FeaturesPage() {
     {
       id: "qbank",
       title: "AI Adaptive Question Bank",
-      description: "15,000+ NBE-pattern MCQs with high-yield clinical vignettes, image-based questions (IBQs), and active distractor analysis.",
+      description: "NBE-pattern MCQs with clinical vignettes, image-based questions (IBQs), and distractor analysis.",
       icon: <BookOpen className="w-6 h-6 text-teal-600 dark:text-teal-400" />,
       details: ["NBE & NMC Pattern Aligned", "Detailed Rationale for Every Option", "Custom Quiz Generator by Subject & Topic"]
     },
@@ -41,8 +41,8 @@ export default function FeaturesPage() {
     },
     {
       id: "flashcards",
-      title: "5,000+ High-Yield Medical Flashcards",
-      description: "Spaced repetition (SM-2 algorithm) flashcards for rapid-fire recall of drug side effects, triad signs, and anatomical landmarks.",
+      title: "Spaced Repetition Revision & Flashcards",
+      description: "Active-recall flashcards and spaced repetition tracking for drug mechanisms, clinical triads, and diagnostic criteria.",
       icon: <Layers className="w-6 h-6 text-teal-400" />,
       details: ["SM-2 Spaced Repetition Engine", "Triads, Syndromes & Drug Side Effects", "Image Flashcards for Histopathology & X-Rays"]
     }

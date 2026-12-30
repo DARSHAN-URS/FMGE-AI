@@ -1,9 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 from datetime import datetime, timedelta
-import random
 
 from ..database import get_db
 from .nursepass_auth import get_current_user
@@ -11,185 +10,207 @@ from ..models_nursepass import (
     NursePassUserProfile,
     NursePassStudyPlan,
     NursePassPlannerTask,
-    NursePassPlannerGoal,
-    NursePassRevisionSchedule,
-    NursePassAIInsight
+    NursePassAIInsight,
+    NursePassMockResultSummary,
 )
+from ..ai.llm_service import shared_ai_service
+from ..services.openai_service import parse_ai_json
 
 router = APIRouter(prefix="/api/v1/nursepass/planner", tags=["NursePass AI Study Planner"])
 
-# --- Request Schemas ---
 
 class GenerateStudyPlanRequest(BaseModel):
     exam_slug: str = "nclex-rn"
-    target_date: str = "2026-10-15"
+    target_date: str
     preparation_level: Optional[str] = "Intermediate"
     daily_study_hours: Optional[int] = 2
-    weak_subjects: Optional[List[str]] = ["Pharmacology", "EKG Arrhythmias"]
+    weak_subjects: Optional[List[str]] = None
+
 
 class UpdateTaskStatusRequest(BaseModel):
-    status: str # pending, in_progress, completed, missed, rescheduled
+    status: str
 
-# --- Helper & Seeder ---
 
-def ensure_planner_defaults(db: Session, user_id: str, exam_slug: str = "nclex-rn"):
-    """Ensures default study plan, tasks, spaced repetition, and AI insights exist for user."""
-    today_str = datetime.utcnow().strftime("%Y-%m-%d")
-    
-    plan = db.query(NursePassStudyPlan).filter(NursePassStudyPlan.user_id == user_id).first()
-    if not plan:
-        target_dt = (datetime.utcnow() + timedelta(days=60)).strftime("%Y-%m-%d")
-        roadmap = [
-            {"week": 1, "title": "Fundamentals & Cardiac Pharmacology", "topics": ["Digoxin Toxicity", "Beta Blockers", "ECG Arrhythmias"]},
-            {"week": 2, "title": "Medical-Surgical & Endocrine Emergencies", "topics": ["DKA vs HHS", "Thyroid Storm", "Addisonian Crisis"]},
-            {"week": 3, "title": "Maternal, Antepartum & Pediatric Care", "topics": ["Placental Abruption", "Tetralogy of Fallot", "Apgar Scoring"]},
-            {"week": 4, "title": "Psychiatric Nursing & Next-Gen CAT Simulations", "topics": ["Lithium Toxicity", "Therapeutic Communication", "SATA Strategies"]}
-        ]
-        
-        plan = NursePassStudyPlan(
-            user_id=user_id,
-            exam_slug=exam_slug,
-            target_date=target_dt,
-            preparation_level="Intermediate",
-            daily_study_hours=2,
-            weekly_roadmap_json=roadmap,
-            ai_confidence_score=88.5
-        )
-        db.add(plan)
-        db.commit()
-        db.refresh(plan)
+def _compute_real_readiness(db: Session, user_id: str) -> float:
+    results = (
+        db.query(NursePassMockResultSummary)
+        .filter(NursePassMockResultSummary.user_id == user_id)
+        .order_by(NursePassMockResultSummary.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    if not results:
+        return 0.0
+    return round(sum(r.ai_readiness_score for r in results) / len(results), 1)
 
-    # Ensure Tasks for Today
-    task_count = db.query(NursePassPlannerTask).filter(
-        NursePassPlannerTask.user_id == user_id,
-        NursePassPlannerTask.scheduled_date == today_str
-    ).count()
-
-    if task_count == 0:
-        default_tasks = [
-            {"title": "Solve 30 NGN Pharmacology Practice Questions", "subject": "Pharmacology", "topic": "Cardiac Glycosides & Digoxin", "type": "practice", "mins": 30, "priority": "high", "status": "completed"},
-            {"title": "Review High-Alert Anticoagulant Protocol Notes", "subject": "Pharmacology", "topic": "Heparin & Warfarin Dosing", "type": "reading", "mins": 20, "priority": "medium", "status": "pending"},
-            {"title": "Attempt 20-Question Diagnostic Mini Mock", "subject": "Medical-Surgical", "topic": "Endocrine Emergencies", "type": "mock_test", "mins": 30, "priority": "high", "status": "pending"},
-            {"title": "Aura AI Tutor: Discuss AFib EKG Interventions", "subject": "Cardiology", "topic": "Arrhythmias", "type": "tutor", "mins": 15, "priority": "low", "status": "pending"}
-        ]
-        for t in default_tasks:
-            db.add(NursePassPlannerTask(
-                plan_id=plan.id,
-                user_id=user_id,
-                task_title=t["title"],
-                subject=t["subject"],
-                topic=t["topic"],
-                task_type=t["type"],
-                estimated_mins=t["mins"],
-                priority=t["priority"],
-                status=t["status"],
-                scheduled_date=today_str
-            ))
-
-    # Ensure AI Insights
-    insight_count = db.query(NursePassAIInsight).filter(NursePassAIInsight.user_id == user_id).count()
-    if insight_count == 0:
-        insights = [
-            {"type": "pattern", "text": "Your peak clinical accuracy (91%) occurs between 08:00 AM and 11:00 AM.", "action": "Schedule high-difficulty SATA questions in morning hours."},
-            {"type": "performance", "text": "Pharmacology accuracy increased by 18% over the past 7 days!", "action": "Maintain daily 15-min spaced repetition for dosage calculations."},
-            {"type": "recommendation", "text": "Pediatric Nursing requires 1 revision session before full-length Mock #5.", "action": "Review Tetralogy of Fallot and pediatric dosage rules."}
-        ]
-        for ins in insights:
-            db.add(NursePassAIInsight(
-                user_id=user_id,
-                insight_type=ins["type"],
-                insight_text=ins["text"],
-                action_recommendation=ins["action"]
-            ))
-
-    db.commit()
-
-# --- Endpoints ---
 
 @router.post("/generate")
-def generate_study_plan(
+async def generate_study_plan(
     req: GenerateStudyPlanRequest,
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Generates personalized AI study plan & weekly roadmap."""
+    """Generates a personalized AI study plan, weekly roadmap, and today's actionable tasks."""
+    weak_list = req.weak_subjects or ["Pharmacology"]
+    hours = max(1, req.daily_study_hours or 2)
+
+    system_prompt = (
+        f"You are an expert nursing licensure exam coach for {req.exam_slug.upper()}. "
+        "Generate a realistic personalized study plan structured for the candidate's target date and daily hours.\n"
+        "Return STRICT JSON: {\n"
+        '  "weekly_roadmap": [{"week": 1, "title": "...", "topics": ["..."]}, ... 4 weeks],\n'
+        '  "todays_tasks": [{"task_title": "...", "subject": "...", "topic": "...", '
+        '"task_type": "practice|reading|mock_test|tutor|revision", "estimated_mins": 30, "priority": "high|medium|low"}],\n'
+        '  "insight": {"text": "...", "action_recommendation": "..."}\n'
+        "}"
+    )
+    user_prompt = (
+        f"Target Exam: {req.exam_slug.upper()}\n"
+        f"Target Date: {req.target_date}\n"
+        f"Preparation Level: {req.preparation_level or 'Intermediate'}\n"
+        f"Daily Study Hours: {hours}\n"
+        f"Weak Subjects: {', '.join(weak_list)}"
+    )
+
+    ai_res = await shared_ai_service.generate_completion(
+        prompt=user_prompt,
+        system_prompt=system_prompt,
+        application_type="NURSEPASS",
+        temperature=0.3,
+        max_tokens=1600,
+        response_json=True,
+    )
+    raw = str(ai_res.get("completion", ""))
+    parsed = parse_ai_json(raw)
+    roadmap = parsed.get("weekly_roadmap") if isinstance(parsed, dict) else None
+    tasks_spec = parsed.get("todays_tasks") if isinstance(parsed, dict) else None
+    if not isinstance(roadmap, list) or not roadmap:
+        raise HTTPException(status_code=502, detail="AI planner returned invalid study roadmap")
+
     existing_plan = db.query(NursePassStudyPlan).filter(NursePassStudyPlan.user_id == current_user.id).first()
     if not existing_plan:
-        existing_plan = NursePassStudyPlan(user_id=current_user.id, exam_slug=req.exam_slug, target_date=req.target_date)
+        existing_plan = NursePassStudyPlan(
+            user_id=current_user.id,
+            exam_slug=req.exam_slug,
+            target_date=req.target_date,
+        )
         db.add(existing_plan)
 
+    readiness = _compute_real_readiness(db, current_user.id)
     existing_plan.exam_slug = req.exam_slug
     existing_plan.target_date = req.target_date
     existing_plan.preparation_level = req.preparation_level or "Intermediate"
-    existing_plan.daily_study_hours = req.daily_study_hours or 2
-    
-    # Generate Roadmap
-    weak_str = ", ".join(req.weak_subjects or ["Pharmacology"])
-    roadmap = [
-        {"week": 1, "title": f"Core Focus: {weak_str} & Fundamentals", "topics": ["High-Alert Meds", "Parenteral Calculations", "Dosage Formulas"]},
-        {"week": 2, "title": "Medical-Surgical Systems & High-Yield Pathology", "topics": ["DKA & HHS", "Thyroid Storm", "Cardiology EKG"]},
-        {"week": 3, "title": "Maternal, Antepartum & Pediatric Care", "topics": ["Placental Abruption", "Tetralogy of Fallot", "Apgar Scoring"]},
-        {"week": 4, "title": "Psychiatric Nursing & Next-Gen CAT Simulations", "topics": ["Lithium Toxicity", "Therapeutic Communication", "SATA Strategies"]}
-    ]
+    existing_plan.daily_study_hours = hours
     existing_plan.weekly_roadmap_json = roadmap
-    existing_plan.ai_confidence_score = 91.5
+    existing_plan.ai_confidence_score = readiness
+    db.commit()
+    db.refresh(existing_plan)
+
+    today_str = datetime.utcnow().strftime("%Y-%m-%d")
+    if isinstance(tasks_spec, list) and tasks_spec:
+        # Replace unstarted today's tasks for regenerated schedule
+        db.query(NursePassPlannerTask).filter(
+            NursePassPlannerTask.user_id == current_user.id,
+            NursePassPlannerTask.scheduled_date == today_str,
+            NursePassPlannerTask.status == "pending",
+        ).delete()
+        for t in tasks_spec[:6]:
+            db.add(
+                NursePassPlannerTask(
+                    plan_id=existing_plan.id,
+                    user_id=current_user.id,
+                    task_title=str(t.get("task_title") or "Focused Study Session"),
+                    subject=str(t.get("subject") or weak_list[0]),
+                    topic=str(t.get("topic") or "Core Concepts"),
+                    task_type=str(t.get("task_type") or "practice"),
+                    estimated_mins=int(t.get("estimated_mins") or 30),
+                    priority=str(t.get("priority") or "medium"),
+                    status="pending",
+                    scheduled_date=today_str,
+                )
+            )
+
+    insight_data = parsed.get("insight") if isinstance(parsed, dict) else None
+    if isinstance(insight_data, dict) and insight_data.get("text"):
+        db.add(
+            NursePassAIInsight(
+                user_id=current_user.id,
+                insight_type="recommendation",
+                insight_text=str(insight_data["text"]),
+                action_recommendation=str(insight_data.get("action_recommendation") or ""),
+            )
+        )
 
     db.commit()
     db.refresh(existing_plan)
 
-    return {"status": "success", "message": "Personalized AI Study Plan generated!", "plan": existing_plan}
+    return {"status": "success", "message": "Personalized AI study plan generated", "plan": existing_plan}
+
 
 @router.get("/me")
 def get_user_study_plan(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Fetches user active study plan, daily tasks, weekly roadmap, and countdown stats."""
-    ensure_planner_defaults(db, current_user.id)
+    """Fetches user's persisted study plan, daily tasks, roadmap, and real countdown stats."""
     today_str = datetime.utcnow().strftime("%Y-%m-%d")
 
     plan = db.query(NursePassStudyPlan).filter(NursePassStudyPlan.user_id == current_user.id).first()
-    tasks = db.query(NursePassPlannerTask).filter(
-        NursePassPlannerTask.user_id == current_user.id,
-        NursePassPlannerTask.scheduled_date == today_str
-    ).all()
+    tasks = (
+        db.query(NursePassPlannerTask)
+        .filter(
+            NursePassPlannerTask.user_id == current_user.id,
+            NursePassPlannerTask.scheduled_date == today_str,
+        )
+        .all()
+    )
 
-    # Countdown calculation
-    target_dt = datetime.strptime(plan.target_date, "%Y-%m-%d") if plan and plan.target_date else datetime.utcnow() + timedelta(days=60)
+    if plan and plan.target_date:
+        try:
+            target_dt = datetime.strptime(plan.target_date, "%Y-%m-%d")
+        except ValueError:
+            target_dt = datetime.utcnow()
+    else:
+        target_dt = datetime.utcnow()
+
     days_remaining = max(0, (target_dt - datetime.utcnow()).days)
-    weeks_remaining = max(0, round(days_remaining / 7, 1))
+    weeks_remaining = round(days_remaining / 7, 1) if days_remaining > 0 else 0.0
 
     completed_tasks = sum(1 for t in tasks if t.status == "completed")
-    total_tasks = len(tasks) or 1
-    daily_progress_pct = int((completed_tasks / total_tasks) * 100)
+    daily_progress_pct = int((completed_tasks / len(tasks)) * 100) if tasks else 0
+    readiness = _compute_real_readiness(db, current_user.id)
 
     return {
         "status": "success",
         "plan": plan,
         "countdown": {
-            "target_date": plan.target_date if plan else today_str,
+            "target_date": plan.target_date if plan else None,
             "days_remaining": days_remaining,
             "weeks_remaining": weeks_remaining,
-            "ai_readiness_score": 89.2,
-            "daily_progress_pct": daily_progress_pct
+            "ai_readiness_score": readiness,
+            "daily_progress_pct": daily_progress_pct,
         },
         "todays_tasks": tasks,
-        "weekly_roadmap": plan.weekly_roadmap_json if plan else []
+        "weekly_roadmap": plan.weekly_roadmap_json if plan else [],
     }
+
 
 @router.post("/tasks/{task_id}/status")
 def update_planner_task_status(
     task_id: int,
     req: UpdateTaskStatusRequest,
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Updates status of a specific study task."""
-    task = db.query(NursePassPlannerTask).filter(
-        NursePassPlannerTask.id == task_id,
-        NursePassPlannerTask.user_id == current_user.id
-    ).first()
-    
+    """Updates status of a specific study task owned by the user."""
+    task = (
+        db.query(NursePassPlannerTask)
+        .filter(
+            NursePassPlannerTask.id == task_id,
+            NursePassPlannerTask.user_id == current_user.id,
+        )
+        .first()
+    )
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
@@ -198,22 +219,27 @@ def update_planner_task_status(
         task.completed_at = datetime.utcnow()
     db.commit()
 
-    return {"status": "success", "task_id": task_id, "new_status": task.status}
+    return {"status": task.status, "task_id": task_id, "new_status": task.status}
+
 
 @router.post("/reschedule-missed")
 def reschedule_missed_tasks(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """AI Dynamic Rescheduling Engine: redistributes missed tasks across upcoming days."""
+    """Moves incomplete past planner tasks to tomorrow."""
     today_str = datetime.utcnow().strftime("%Y-%m-%d")
     tomorrow_str = (datetime.utcnow() + timedelta(days=1)).strftime("%Y-%m-%d")
 
-    missed_tasks = db.query(NursePassPlannerTask).filter(
-        NursePassPlannerTask.user_id == current_user.id,
-        NursePassPlannerTask.status.in_(["missed", "pending"]),
-        NursePassPlannerTask.scheduled_date < today_str
-    ).all()
+    missed_tasks = (
+        db.query(NursePassPlannerTask)
+        .filter(
+            NursePassPlannerTask.user_id == current_user.id,
+            NursePassPlannerTask.status.in_(["missed", "pending"]),
+            NursePassPlannerTask.scheduled_date < today_str,
+        )
+        .all()
+    )
 
     rescheduled_count = 0
     for task in missed_tasks:
@@ -222,18 +248,22 @@ def reschedule_missed_tasks(
         rescheduled_count += 1
 
     db.commit()
-    return {"status": "success", "message": f"Successfully rescheduled {rescheduled_count} missed tasks to tomorrow!", "rescheduled_count": rescheduled_count}
+    return {
+        "status": "success",
+        "message": f"Rescheduled {rescheduled_count} missed tasks to {tomorrow_str}",
+        "rescheduled_count": rescheduled_count,
+    }
+
 
 @router.get("/calendar")
 def get_planner_calendar(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Fetches calendar events for Daily, Weekly, and Monthly views."""
+    """Fetches calendar events from user's planner tasks."""
     tasks = db.query(NursePassPlannerTask).filter(NursePassPlannerTask.user_id == current_user.id).all()
-    events = []
-    for t in tasks:
-        events.append({
+    events = [
+        {
             "id": t.id,
             "title": t.task_title,
             "subject": t.subject,
@@ -241,19 +271,28 @@ def get_planner_calendar(
             "date": t.scheduled_date,
             "status": t.status,
             "estimated_mins": t.estimated_mins,
-            "priority": t.priority
-        })
+            "priority": t.priority,
+        }
+        for t in tasks
+    ]
     return {"status": "success", "events": events}
+
 
 @router.get("/insights")
 def get_ai_planner_insights(
     current_user: NursePassUserProfile = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    """Fetches AI performance insights and daily motivation."""
-    insights = db.query(NursePassAIInsight).filter(NursePassAIInsight.user_id == current_user.id).all()
+    """Fetches persisted AI performance insights for the user."""
+    insights = (
+        db.query(NursePassAIInsight)
+        .filter(NursePassAIInsight.user_id == current_user.id)
+        .order_by(NursePassAIInsight.created_at.desc())
+        .limit(10)
+        .all()
+    )
     return {
         "status": "success",
         "insights": insights,
-        "daily_motivation": "Consistency builds clinical mastery. Small daily steps lead to first-attempt pass success!"
+        "daily_motivation": "Stay consistent with daily practice and review every clinical rationale thoroughly.",
     }

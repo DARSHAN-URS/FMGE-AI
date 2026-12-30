@@ -58,20 +58,25 @@ class Settings(BaseSettings):
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""
 
-    # ── Notifications — Email ─────────────────────────────────────────────────
+    # ── Notifications — Email & WhatsApp (Twilio) ─────────────────────────────
     smtp_host: str = "smtp.gmail.com"
     smtp_port: int = 587
     smtp_username: str = ""
+    smtp_user: str = ""
     smtp_password: str = ""
-    smtp_sender: str = "Healthcare AI Suite <noreply@healthcare-suite.com>"
+    smtp_sender: str = "Aura Routes AI <noreply@auraroutes.com>"
+    support_email: str = "support@auraroutes.com"
     resend_api_key: str = ""
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_whatsapp_number: str = ""
 
     # ── Security ──────────────────────────────────────────────────────────────
     jwt_secret: str = ""
 
     # ── Feature Flags ─────────────────────────────────────────────────────────
     enable_nursepass: bool = True
-    enable_fmge: bool = False
+    enable_fmge: bool = True
     enable_redis_cache: bool = False
 
     model_config = SettingsConfigDict(
@@ -84,9 +89,9 @@ class Settings(BaseSettings):
 settings = Settings()
 
 # Emit a startup warning if no AI key is configured
-if not settings.openai_api_key and not settings.replicate_api_token:
+if not settings.openai_api_key and not settings.replicate_api_token and not settings.gemini_api_key and not settings.anthropic_api_key:
     import logging
     logging.getLogger(__name__).warning(
-        "Neither OPENAI_API_KEY nor REPLICATE_API_TOKEN is configured. AI features will run in mock/fallback mode."
+        "No AI provider API key is configured. AI endpoints will return HTTP 503 until configured."
     )
 

@@ -82,21 +82,21 @@ export async function toggleTaskComplete(taskId: string, completed: boolean): Pr
 
 export async function fetchClinicalCases(): Promise<any[]> {
   const res = await authenticatedFetch("/api/fmge/dashboard/clinical-cases");
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error("Failed to load clinical cases");
   const data = await res.json();
   return data.cases || [];
 }
 
 export async function fetchStudentNotes(): Promise<any[]> {
   const res = await authenticatedFetch("/api/fmge/dashboard/notes");
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error("Failed to load notes");
   const data = await res.json();
   return data.notes || [];
 }
 
 export async function fetchBookmarks(): Promise<any[]> {
   const res = await authenticatedFetch("/api/fmge/dashboard/bookmarks");
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error("Failed to load bookmarks");
   const data = await res.json();
   return data.bookmarks || [];
 }

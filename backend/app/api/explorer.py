@@ -6,7 +6,7 @@ from typing import List, Optional
 from pydantic import BaseModel
 
 from ..database import get_db
-from ..auth import get_current_user
+from ..auth import get_current_user, get_optional_user, require_user_id
 from ..models import (
     ExplorerUniversity,
     ExplorerCourse,
@@ -533,13 +533,10 @@ def global_search(
     q: str = Query(..., min_length=1),
     limit: int = Query(8),
     db: Session = Depends(get_db),
-    current_user: dict = Depends(get_current_user)
+    current_user: Optional[dict] = Depends(get_optional_user)
 ):
     """Global autocomplete search across universities, courses, and countries."""
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
-    user_id = current_user.get("sub")
+    user_id = current_user.get("sub") if current_user else None
 
     unis = db.query(ExplorerUniversity).filter(
         ExplorerUniversity.is_active == True,
@@ -563,12 +560,13 @@ def global_search(
         ExplorerCountry.name.ilike(f"%{q}%")
     ).limit(4).all()
 
-    # Log recent search
-    try:
-        db.add(ExplorerRecentSearch(user_id=user_id, query=q, search_type="global"))
-        db.commit()
-    except Exception:
-        pass
+    # Log recent search for authenticated users only
+    if user_id and user_id not in ("guest_user", "demo_user"):
+        try:
+            db.add(ExplorerRecentSearch(user_id=user_id, query=q, search_type="global"))
+            db.commit()
+        except Exception:
+            db.rollback()
 
     return {
         "universities": [{"id": u.id, "slug": u.slug, "name": u.name, "country": u.country, "qs_ranking": u.qs_ranking, "type": "university"} for u in unis],
@@ -727,6 +725,44 @@ def delete_bookmark(
         bm = db.query(CourseBookmark).filter(CourseBookmark.id == bookmark_id, CourseBookmark.user_id == user_id).first()
     elif bookmark_type == "country":
         bm = db.query(CountryBookmark).filter(CountryBookmark.id == bookmark_id, CountryBookmark.user_id == user_id).first()
+    else:
+        raise HTTPException(status_code=400, detail="Invalid type")
+
+    if not bm:
+        raise HTTPException(status_code=404, detail="Bookmark not found")
+
+    db.delete(bm)
+    db.commit()
+    return {"message": "Bookmark removed"}
+
+
+@router.delete("/api/explorer/bookmark")
+def delete_bookmark_by_item(
+    bookmark_type: str = Query(...),
+    item_id: str = Query(...),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """Remove a bookmark by item type and target item ID/slug."""
+    user_id = current_user.get("sub")
+    if not user_id or user_id in ("guest_user", "demo_user"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+    if bookmark_type == "university":
+        bm = db.query(UniversityBookmark).filter(
+            UniversityBookmark.user_id == user_id,
+            UniversityBookmark.university_id == item_id
+        ).first()
+    elif bookmark_type == "course":
+        bm = db.query(CourseBookmark).filter(
+            CourseBookmark.user_id == user_id,
+            CourseBookmark.course_id == item_id
+        ).first()
+    elif bookmark_type == "country":
+        bm = db.query(CountryBookmark).filter(
+            CountryBookmark.user_id == user_id,
+            CountryBookmark.country_slug == item_id
+        ).first()
     else:
         raise HTTPException(status_code=400, detail="Invalid type")
 

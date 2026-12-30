@@ -8,7 +8,7 @@ from sqlalchemy import desc
 from typing import List, Optional
 
 from ..database import get_db
-from ..auth import get_current_user
+from ..auth import get_current_user, require_user_id
 from ..models import Service, Order, VisaDocumentCheck, UploadedDocument, DocumentAnalysis, EligibilityRequest
 from ..services.notifications.dispatcher import dispatch_whatsapp_event
 from ..schemas import (
@@ -17,7 +17,8 @@ from ..schemas import (
     VisaCheckStart
 )
 from ..services.visa_service import (
-    evaluate_visa_documents_ai
+    evaluate_visa_documents_ai,
+    load_country_visa_rules
 )
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,12 @@ def verify_visa_checker_purchase(db: Session, user_id: str):
         )
     logger.info("Access authorized.")
     return True
+
+
+@router.get("/api/visa-check/rules/{country}")
+def get_visa_check_rules(country: str):
+    """Returns country-specific document checklist and validation rules from backend JSON store."""
+    return load_country_visa_rules(country)
 
 
 @router.post("/api/visa-check/upload", response_model=UploadedDocumentResponse, status_code=status.HTTP_201_CREATED)
@@ -131,9 +138,7 @@ def analyze_visa_documents(
     """
     Performs AI visa validation checks across all uploaded documents under the check ID.
     """
-    if current_user.get("sub") == "guest_user":
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    user_id = current_user.get("sub")
+    user_id = require_user_id(current_user)
 
     verify_visa_checker_purchase(db, user_id)
 
@@ -155,16 +160,18 @@ def analyze_visa_documents(
         )
 
     try:
-        # 1. Map files to lists for service utility
-        files_payload = []
-        for doc in uploaded_files:
-            files_payload.append({
+        files_payload = [
+            {
                 "id": doc.id,
                 "filename": doc.filename,
-                "document_type": doc.document_type
-            })
+                "document_type": doc.document_type,
+                "file_path": doc.file_path,
+                "content_type": doc.content_type,
+            }
+            for doc in uploaded_files
+        ]
 
-        # 2. Query Rules Engine & AI service
+        # 2. Query Rules Engine & AI service on genuine stored bytes
         report = evaluate_visa_documents_ai(
             country=check.country,
             visa_type=check.visa_type,
@@ -182,7 +189,6 @@ def analyze_visa_documents(
         # 5. Insert individual document reports
         doc_analyses = report.get("document_analyses", [])
         for doc_rep in doc_analyses:
-            # Match the document by name to link to uploaded file ID
             doc_file = next((f for f in uploaded_files if f.filename == doc_rep["document_name"]), None)
             doc_file_id = doc_file.id if doc_file else None
 
@@ -212,21 +218,23 @@ def analyze_visa_documents(
         except Exception as journey_err:
             logger.error(f"Failed to trigger visa check automation: {str(journey_err)}")
 
-        # Dispatch WhatsApp Notification
+        # Dispatch WhatsApp Notification only when user phone exists
         try:
             profile = db.query(EligibilityRequest).filter(EligibilityRequest.email == current_user.get("email")).first()
-            phone = profile.phone if profile else "+919891263337"
-            dispatch_whatsapp_event(
-                db=db,
-                user_id=user_id,
-                event_type="DOCUMENT_CHECK_COMPLETED",
-                payload={"student_name": profile.full_name if profile else "Student Partner"},
-                phone_number=phone
-            )
+            if profile and profile.phone:
+                dispatch_whatsapp_event(
+                    db=db,
+                    user_id=user_id,
+                    event_type="DOCUMENT_CHECK_COMPLETED",
+                    payload={"student_name": profile.full_name},
+                    phone_number=profile.phone
+                )
         except Exception as dispatch_err:
             logger.error(f"Failed to auto-dispatch WhatsApp notification: {str(dispatch_err)}")
 
         return check
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Visa check analysis failed: {str(e)}")
         raise HTTPException(

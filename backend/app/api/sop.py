@@ -5,7 +5,7 @@ from sqlalchemy import desc
 from typing import List, Optional
 
 from ..database import get_db
-from ..auth import get_current_user
+from ..auth import get_current_user, require_user_id
 from ..models import Service, Order, SOPDocument, SOPVersion, EligibilityRequest
 from ..services.notifications.dispatcher import dispatch_whatsapp_event
 from ..schemas import (
@@ -17,7 +17,8 @@ from ..schemas import (
 )
 from ..services.sop_service import (
     generate_sop_draft,
-    rewrite_sop_segment
+    rewrite_sop_segment,
+    evaluate_sop_quality_ai
 )
 from ..rate_limiter import rate_limit
 
@@ -112,21 +113,23 @@ def generate_sop(
         except Exception as journey_err:
             logger.error(f"Failed to trigger SOP generation automation: {str(journey_err)}")
 
-        # Dispatch WhatsApp Notification
+        # Dispatch WhatsApp Notification only when user has phone on record
         try:
             profile = db.query(EligibilityRequest).filter(EligibilityRequest.email == current_user.get("email")).first()
-            phone = profile.phone if profile else "+919891263337"
-            dispatch_whatsapp_event(
-                db=db,
-                user_id=user_id,
-                event_type="SOP_GENERATED",
-                payload={"student_name": payload.personal_info.full_name},
-                phone_number=phone
-            )
+            if profile and profile.phone:
+                dispatch_whatsapp_event(
+                    db=db,
+                    user_id=user_id,
+                    event_type="SOP_GENERATED",
+                    payload={"student_name": payload.personal_info.full_name},
+                    phone_number=profile.phone
+                )
         except Exception as dispatch_err:
             logger.error(f"Failed to auto-dispatch WhatsApp notification: {str(dispatch_err)}")
 
         return db_doc
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"SOP generation API failed: {str(e)}")
         raise HTTPException(
@@ -139,12 +142,19 @@ def generate_sop(
 def regenerate_sop(
     document_id: str,
     payload: SOPGenerateRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
 ):
     """
     Completely regenerates the SOP, increments version number, and saves version history.
     """
-    db_doc = db.query(SOPDocument).filter(SOPDocument.id == document_id).first()
+    user_id = require_user_id(current_user)
+    verify_sop_purchase(db, user_id)
+
+    db_doc = db.query(SOPDocument).filter(
+        SOPDocument.id == document_id,
+        SOPDocument.user_id == user_id
+    ).first()
     if not db_doc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -155,29 +165,91 @@ def regenerate_sop(
         profile_dict = payload.dict()
         new_sop_html = generate_sop_draft(profile_dict)
 
-        # Increment version
         new_version_num = db_doc.version + 1
         db_doc.version = new_version_num
         db_doc.content = new_sop_html
-        
-        # Save version history log
+
         db_version = SOPVersion(
             document_id=db_doc.id,
             version_number=new_version_num,
             content=new_sop_html,
             changes=f"Regenerated Draft (Version {new_version_num})"
         )
-        
+
         db.add(db_version)
         db.commit()
         db.refresh(db_doc)
         return db_doc
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Regeneration failed: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to regenerate draft."
         )
+
+
+@router.post("/api/sop/{document_id}/duplicate", response_model=SOPDocumentResponse, status_code=status.HTTP_201_CREATED)
+def duplicate_sop(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """Duplicates an existing SOP owned by the authenticated user without fabricating student details."""
+    user_id = require_user_id(current_user)
+    source = db.query(SOPDocument).filter(
+        SOPDocument.id == document_id,
+        SOPDocument.user_id == user_id
+    ).first()
+    if not source:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source SOP document not found.")
+
+    copy_doc = SOPDocument(
+        user_id=user_id,
+        title=f"{source.title} (Copy)",
+        target_country=source.target_country,
+        target_university=source.target_university,
+        target_course=source.target_course,
+        content=source.content,
+        ai_model=source.ai_model,
+        version=1
+    )
+    db.add(copy_doc)
+    db.commit()
+    db.refresh(copy_doc)
+
+    db.add(SOPVersion(
+        document_id=copy_doc.id,
+        version_number=1,
+        content=copy_doc.content,
+        changes=f"Duplicated from {source.title}"
+    ))
+    db.commit()
+    db.refresh(copy_doc)
+    return copy_doc
+
+
+@router.post("/api/sop/{document_id}/evaluate")
+def evaluate_sop_quality(
+    document_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user)
+):
+    """Runs live AI writing audit on an existing SOP document."""
+    user_id = require_user_id(current_user)
+    db_doc = db.query(SOPDocument).filter(
+        SOPDocument.id == document_id,
+        SOPDocument.user_id == user_id
+    ).first()
+    if not db_doc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SOP document not found.")
+
+    return evaluate_sop_quality_ai(
+        content=db_doc.content or "",
+        university=db_doc.target_university or "",
+        course=db_doc.target_course or ""
+    )
 
 
 @router.post("/api/sop/rewrite/{document_id}")
@@ -217,6 +289,8 @@ def rewrite_sop(
         db.refresh(db_doc)
 
         return {"content": updated_content, "version": db_doc.version}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Rewrite API failed: {str(e)}")
         raise HTTPException(

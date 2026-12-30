@@ -1,202 +1,164 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { SidebarLayout } from "@/components/dashboard/SidebarLayout";
-import {
-  Calendar as CalendarIcon, Sparkles, CheckCircle2, Clock, Zap,
-  RotateCw, ArrowRight, Target, Plus, Check, Sliders, ChevronRight
-} from "lucide-react";
+import { Calendar as CalendarIcon, Sparkles, Target, AlertCircle, RotateCw } from "lucide-react";
+import { fetchPlannerOverview, togglePlannerTask, PlannerOverview } from "@/services/fmge_planner";
+import { authenticatedFetch } from "@/lib/api";
 
-export default function StudyPlannerPage() {
+export default function StudyPlannerHubPage() {
+  const [overview, setOverview] = useState<PlannerOverview | null>(null);
   const [selectedMode, setSelectedMode] = useState("Standard 120-Day");
-  const [tasks, setTasks] = useState([
-    {
-      id: "task-01",
-      subject: "Pharmacology",
-      title: "Antimicrobial Drug Mechanisms & Resistance",
-      details: "Solve 50 MCQs + Review 20 Spaced Repetition Flashcards",
-      mins: 45,
-      completed: true
-    },
-    {
-      id: "task-02",
-      subject: "Community Medicine (PSM)",
-      title: "National Immunization Schedule & Vaccine Storage",
-      details: "30 MCQs + Cold Chain System Notes",
-      mins: 30,
-      completed: false
-    },
-    {
-      id: "task-03",
-      subject: "Radiology",
-      title: "X-Ray Sign Interpretations (IBQ Focus)",
-      details: "15 Radiology Case Slides + Diagnostic Rationale",
-      mins: 25,
-      completed: false
-    }
-  ]);
+  const [targetDate, setTargetDate] = useState("2026-12-20");
+  const [dailyHours, setDailyHours] = useState(4);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const toggleTask = (id: string) => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t))
-    );
+  const loadOverview = () => {
+    setLoading(true);
+    fetchPlannerOverview()
+      .then((res) => setOverview(res))
+      .catch((err) => setError(err?.message || "Failed to load study planner."))
+      .finally(() => setLoading(false));
   };
+
+  useEffect(() => {
+    loadOverview();
+  }, []);
+
+  const handleGenerate = async () => {
+    setGenerating(true);
+    setError(null);
+    try {
+      const res = await authenticatedFetch("/api/fmge/study-planner/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          mode: selectedMode,
+          target_exam_date: targetDate,
+          daily_hours_target: dailyHours,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "AI Study Plan generation failed.");
+      loadOverview();
+    } catch (err: any) {
+      setError(err?.message || "Could not generate study plan.");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleToggle = async (taskId: string, currentCompleted: boolean) => {
+    setError(null);
+    try {
+      const ok = await togglePlannerTask("", taskId, !currentCompleted);
+      if (!ok) throw new Error("Failed to toggle task.");
+      loadOverview();
+    } catch (err: any) {
+      setError(err?.message || "Update failed.");
+    }
+  };
+
+  const tasks = overview?.daily_tasks || (overview as any)?.tasks || [];
 
   return (
     <SidebarLayout>
       <div className="space-y-8 max-w-7xl">
-        
-        {/* Header */}
-        <div className="glass-panel p-8 rounded-3xl border border-teal-200 dark:border-slate-800 bg-gradient-to-r from-teal-900 via-slate-900 to-slate-950 text-white space-y-4 shadow-2xl">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-teal-300 bg-teal-950 px-3 py-1 rounded-full border border-teal-800">
-              Personalized FMGE AI Mentor
-            </span>
-          </div>
-          <h1 className="text-3xl font-extrabold tracking-tight">
-            Adaptive <span className="text-teal-400">Study Planner</span>
-          </h1>
-          <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-            Dynamic daily timetables tailored to your target exam date, learning velocity, and spaced repetition revision cycles.
-          </p>
-
-          <div className="pt-2 flex flex-wrap gap-3">
-            <Link
-              href="/planner/calendar"
-              className="px-6 py-3 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-bold text-xs shadow-lg flex items-center gap-2"
-            >
+        <div className="glass-panel p-8 rounded-3xl border border-teal-200 dark:border-slate-800 bg-gradient-to-r from-teal-900 via-slate-900 to-slate-950 text-white space-y-4">
+          <span className="text-xs font-bold text-teal-300 bg-teal-950 px-3 py-1 rounded-full border border-teal-800">
+            AI Adaptive Study Planner
+          </span>
+          <h1 className="text-3xl font-extrabold">Personalized FMGE Revision Schedule</h1>
+          <div className="flex flex-wrap gap-3 pt-2">
+            <Link href="/planner/calendar" className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1.5">
               <CalendarIcon className="w-4 h-4" />
-              <span>Interactive Calendar View</span>
+              <span>Study Calendar</span>
             </Link>
+            <Link href="/planner/goals" className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1.5">
+              <Target className="w-4 h-4" />
+              <span>Study Goals</span>
+            </Link>
+            <Link href="/revision" className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1.5">
+              <RotateCw className="w-4 h-4" />
+              <span>Spaced Repetition</span>
+            </Link>
+          </div>
+        </div>
 
-            <Link
-              href="/planner/goals"
-              className="px-6 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-bold text-xs flex items-center gap-2"
+        {error && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4 text-xs">
+          <h3 className="font-extrabold text-sm">Generate AI Study Plan</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <select
+              value={selectedMode}
+              onChange={(e) => setSelectedMode(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
             >
-              <Target className="w-4 h-4 text-teal-300" />
-              <span>Study Goals & Productivity</span>
-            </Link>
+              <option value="Fast Track 60-Day">Fast Track 60-Day</option>
+              <option value="Standard 120-Day">Standard 120-Day</option>
+              <option value="Long-Term 9-Month">Long-Term 9-Month</option>
+            </select>
+            <input
+              type="date"
+              value={targetDate}
+              onChange={(e) => setTargetDate(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            />
+            <input
+              type="number"
+              min={1}
+              max={16}
+              value={dailyHours}
+              onChange={(e) => setDailyHours(Number(e.target.value))}
+              className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            />
           </div>
+          <button
+            type="button"
+            disabled={generating}
+            onClick={handleGenerate}
+            className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold flex items-center gap-1.5"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>{generating ? "Generating AI Roadmap..." : "Generate AI Study Plan"}</span>
+          </button>
         </div>
 
-        {/* AI Mentor Coaching Insight Banner */}
-        <div className="glass-panel p-6 rounded-2xl border border-teal-500/40 bg-teal-50/60 dark:bg-teal-950/40 space-y-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-5 h-5 text-teal-600" />
-            <h3 className="font-extrabold text-sm text-slate-900 dark:text-white">AI Mentor Insight</h3>
-          </div>
-          <p className="text-xs text-slate-700 dark:text-slate-300 italic leading-relaxed">
-            “You're consistently improving in Pharmacology (+14% accuracy this week). We recommend spending 30 minutes revising PSM Biostatistics formulas today.”
-          </p>
-        </div>
-
-        {/* Plan Mode Selector Tabs */}
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">Preparation Mode Selector</h2>
-              <p className="text-xs text-slate-500">Switch modes to instantly adjust daily study workload.</p>
-            </div>
-
-            <div className="flex gap-2">
-              {["Fast Track 60-Day", "Standard 120-Day", "Long-Term 9-Month"].map((mode) => (
-                <button
-                  key={mode}
-                  onClick={() => setSelectedMode(mode)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                    selectedMode === mode
-                      ? "bg-teal-600 text-white shadow-md"
-                      : "bg-white dark:bg-slate-900 border border-slate-200 text-slate-600"
-                  }`}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Today's Daily Target Checklist */}
-          <div className="glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-extrabold text-base text-slate-900 dark:text-white flex items-center gap-2">
-                <CalendarIcon className="w-5 h-5 text-teal-600" />
-                <span>Today's Daily Target Checklist ({selectedMode})</span>
-              </h3>
-              <span className="text-xs text-slate-400 font-medium">Auto-generated by AI</span>
-            </div>
-
+        <div className="glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+          <h3 className="font-extrabold text-base">Scheduled Study Tasks</h3>
+          {loading ? (
+            <div className="text-xs text-slate-500">Loading planner tasks...</div>
+          ) : tasks.length === 0 ? (
+            <div className="text-xs text-slate-500">No study plan generated yet. Click Generate AI Study Plan above.</div>
+          ) : (
             <div className="space-y-3">
-              {tasks.map((task) => (
+              {tasks.map((task: any) => (
                 <div
                   key={task.id}
-                  onClick={() => toggleTask(task.id)}
-                  className={`p-4 rounded-xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
-                    task.completed
-                      ? "bg-emerald-50/60 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 opacity-75"
-                      : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-teal-500"
-                  }`}
+                  onClick={() => handleToggle(task.id, task.completed)}
+                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between cursor-pointer"
                 >
-                  <div className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      checked={task.completed}
-                      onChange={() => {}}
-                      className="mt-1 w-4 h-4 accent-teal-600 cursor-pointer"
-                    />
+                  <div className="flex items-center gap-3">
+                    <input type="checkbox" checked={task.completed} readOnly className="accent-teal-600" />
                     <div>
-                      <span className="text-[10px] font-bold text-teal-600 uppercase bg-teal-50 dark:bg-teal-950 px-2 py-0.5 rounded border">
-                        {task.subject}
-                      </span>
-                      <h4 className={`font-bold text-xs mt-1 ${task.completed ? "line-through text-slate-500" : "text-slate-900 dark:text-white"}`}>
-                        {task.title}
-                      </h4>
-                      <p className="text-[11px] text-slate-500 mt-0.5">{task.details}</p>
+                      <span className="text-[10px] font-bold text-teal-600">{task.subject}</span>
+                      <h4 className={`font-bold text-xs ${task.completed ? "line-through text-slate-400" : ""}`}>{task.title}</h4>
                     </div>
                   </div>
-
-                  <span className="text-[11px] font-bold text-slate-400 shrink-0">{task.mins} mins</span>
+                  <span className="text-xs text-slate-400">{task.scheduled_date}</span>
                 </div>
               ))}
             </div>
-          </div>
+          )}
         </div>
-
-        {/* Spaced Repetition Queue */}
-        <div className="glass-panel p-6 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-extrabold text-base text-slate-900 dark:text-white flex items-center gap-2">
-              <RotateCw className="w-5 h-5 text-indigo-600" />
-              <span>Spaced Repetition Revision Queue</span>
-            </h3>
-            <span className="text-xs text-indigo-600 font-bold">SM-2 Algorithm</span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-              <span className="text-[10px] font-bold text-rose-600 bg-rose-50 dark:bg-rose-950 px-2 py-0.5 rounded">Due Today</span>
-              <h4 className="font-bold text-xs text-slate-900 dark:text-white">Pharmacology • Autonomic Drugs</h4>
-              <p className="text-[11px] text-slate-500">7-Day Revision Cycle • 24 Cards</p>
-              <Link href="/revision" className="inline-flex items-center gap-1 text-xs font-bold text-teal-600 hover:underline pt-1">
-                <span>Revise Cards</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-              <span className="text-[10px] font-bold text-amber-600 bg-amber-50 dark:bg-amber-950 px-2 py-0.5 rounded">Tomorrow</span>
-              <h4 className="font-bold text-xs text-slate-900 dark:text-white">Medicine • ECG Signs of MI</h4>
-              <p className="text-[11px] text-slate-500">14-Day Revision Cycle • 18 Cards</p>
-            </div>
-
-            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-              <span className="text-[10px] font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">In 3 Days</span>
-              <h4 className="font-bold text-xs text-slate-900 dark:text-white">Pathology • Hodgkin Lymphoma</h4>
-              <p className="text-[11px] text-slate-500">30-Day Revision Cycle • 15 Cards</p>
-            </div>
-          </div>
-        </div>
-
       </div>
     </SidebarLayout>
   );

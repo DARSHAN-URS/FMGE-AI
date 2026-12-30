@@ -72,7 +72,7 @@ export async function fetchSubjectMatrix(): Promise<SubjectAnalyticsItem[]> {
 
 export async function fetchAnalyticsRecommendations(): Promise<AnalyticsRecommendation[]> {
   const res = await authenticatedFetch("/api/fmge/analytics/recommendations");
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error("Failed to load recommendations");
   const data = await res.json();
   const rawRecs = data.recommendations || [];
   return rawRecs.map((r: any) => ({

@@ -1,9 +1,12 @@
-import os
-import replicate
 import json
 import logging
+import os
+import re
+from typing import Any, List, Optional
+import openai
+import replicate
 from fastapi import HTTPException, status
-from typing import Optional, List
+
 from ..config import settings
 from ..prompts.eligibility_prompts import SYSTEM_PROMPT, format_eligibility_prompt
 from ..schemas import AIResultEvaluation
@@ -12,118 +15,137 @@ logger = logging.getLogger(__name__)
 
 
 class ReplicateOpenAIMock:
+    """Thin adapter exposing OpenAI-style chat.completions.create over Replicate's Llama-3 API."""
+
     def __init__(self, api_key: str):
         if api_key:
             os.environ["REPLICATE_API_TOKEN"] = api_key
-            
+
         class ChatCompletions:
             def create(self, model, messages, **kwargs):
                 system_prompt = ""
                 user_prompt = ""
                 for msg in messages:
-                    if isinstance(msg, dict):
-                        role = msg.get("role")
-                        content = msg.get("content")
-                    else:
-                        role = getattr(msg, "role", "")
-                        content = getattr(msg, "content", "")
-                        
+                    role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", "")
+                    content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", "")
+                    if isinstance(content, list):
+                        text_parts = [
+                            p.get("text", "")
+                            for p in content
+                            if isinstance(p, dict) and p.get("type") == "text"
+                        ]
+                        content = "\n".join(text_parts)
                     if role == "system":
-                        system_prompt = content
+                        system_prompt = content or ""
                     elif role == "user":
-                        user_prompt = content
-                
-                replicate_model = f"openai/{model}" if not model.startswith("openai/") else model
-                if replicate_model.startswith("openai/"):
-                    replicate_model = "meta/meta-llama-3-70b-instruct"
-                
+                        user_prompt = content or ""
+
                 output = replicate.run(
-                    replicate_model,
+                    "meta/meta-llama-3-70b-instruct",
                     input={
                         "prompt": user_prompt,
                         "system_prompt": system_prompt,
-                        "temperature": kwargs.get("temperature", 0.2)
-                    }
+                        "temperature": kwargs.get("temperature", 0.2),
+                    },
                 )
-                
                 content = "".join(output)
-                
+
                 class Message:
-                    def __init__(self, content):
-                        self.content = content
-                
+                    def __init__(self, text: str):
+                        self.content = text
+
                 class Choice:
-                    def __init__(self, content):
-                        self.message = Message(content)
-                        
+                    def __init__(self, text: str):
+                        self.message = Message(text)
+
                 class Response:
-                    def __init__(self, content):
-                        self.choices = [Choice(content)]
-                        
+                    def __init__(self, text: str):
+                        self.choices = [Choice(text)]
+
                 return Response(content)
-                
+
         class Chat:
             def __init__(self):
                 self.completions = ChatCompletions()
-                
+
         self.chat = Chat()
 
 
-# Initialize OpenAI or Replicate client
-client = None
-active_replicate_token = settings.replicate_api_token or os.environ.get("REPLICATE_API_TOKEN", "")
+def parse_ai_json(raw_text: str) -> Any:
+    """Strips optional markdown code fences and parses a JSON payload."""
+    cleaned = (raw_text or "").strip()
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned.strip())
 
-if settings.openai_api_key and settings.openai_api_key.startswith("sk-"):
-    import openai
-    client = openai.OpenAI(api_key=settings.openai_api_key)
-elif active_replicate_token:
-    client = ReplicateOpenAIMock(api_key=active_replicate_token)
-elif settings.openai_api_key:
-    client = ReplicateOpenAIMock(api_key=settings.openai_api_key)
-else:
+
+def get_ai_client():
+    """Returns a configured OpenAI or Replicate client, or None if no AI key is present."""
+    api_key = (settings.openai_api_key or os.getenv("OPENAI_API_KEY") or "").strip()
+    rep_token = (settings.replicate_api_token or os.getenv("REPLICATE_API_TOKEN") or "").strip()
+
+    if api_key.startswith("sk-"):
+        return openai.OpenAI(api_key=api_key)
+    if rep_token:
+        return ReplicateOpenAIMock(api_key=rep_token)
+    if api_key:
+        return ReplicateOpenAIMock(api_key=api_key)
+    return None
+
+
+def require_ai_client(service_name: str = "AI service"):
+    """Returns the configured AI client or raises HTTP 503 if unconfigured."""
+    ai_client = get_ai_client()
+    if not ai_client:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"{service_name} is not configured on the server.",
+        )
+    return ai_client
+
+
+client = get_ai_client()
+if not client:
     logger.warning("Neither OPENAI_API_KEY nor REPLICATE_API_TOKEN configured in settings.")
 
 
-def evaluate_student_profile(profile_dict: dict, allowed_countries: Optional[List[str]] = None) -> AIResultEvaluation:
+def evaluate_student_profile(
+    profile_dict: dict,
+    allowed_countries: Optional[List[str]] = None,
+) -> AIResultEvaluation:
     """
-    Sends the student profile details to the OpenAI API and returns a structured evaluation.
-    Rejects requests and throws error in production if the AI service fails or is unconfigured.
+    Sends the student profile details to the configured AI model and returns a structured evaluation.
+    Fails explicitly with HTTP 503/502 if unconfigured or upstream fails.
     """
-    if not client:
-        logger.critical("OpenAI client uninitialized. Cannot evaluate student profile.")
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="AI profile evaluation service is not configured on the server."
-        )
+    ai_client = require_ai_client("AI profile evaluation service")
 
     user_prompt = format_eligibility_prompt(profile_dict)
     if allowed_countries:
-        user_prompt += f"\n\nCRITICAL SYSTEM FILTER CONSTRAINT: You are ONLY allowed to recommend universities and countries from the following list: {', '.join(allowed_countries)}. DO NOT output any recommendations outside this list."
-    
+        user_prompt += (
+            "\n\nCRITICAL SYSTEM FILTER CONSTRAINT: You are ONLY allowed to recommend "
+            f"universities and countries from the following list: {', '.join(allowed_countries)}. "
+            "DO NOT output any recommendations outside this list."
+        )
+
     try:
-        logger.info("Calling OpenAI API for student profile evaluation...")
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",  # Highly cost-effective and supports structured JSON format
+        logger.info("Calling AI API for student profile evaluation...")
+        response = ai_client.chat.completions.create(
+            model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt}
+                {"role": "user", "content": user_prompt},
             ],
             response_format={"type": "json_object"},
-            timeout=12.0  # Set an upper limit on waiting time to prevent hanging
+            timeout=20.0,
         )
-        
         content = response.choices[0].message.content
-        logger.info("OpenAI response received successfully.")
-        
-        # Parse response
-        raw_evaluation = json.loads(content)
-        
-        # Validate response via Pydantic model
+        raw_evaluation = parse_ai_json(content)
         return AIResultEvaluation(**raw_evaluation)
-        
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"OpenAI API call or parsing failed: {str(e)}")
+        logger.error(f"AI profile evaluation failed: {str(e)}")
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"OpenAI service request failed: {str(e)}"
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI service request failed: {str(e)}",
         )

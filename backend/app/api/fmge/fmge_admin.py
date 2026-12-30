@@ -1,147 +1,292 @@
-"""
-FMGE AI — Super Admin, AI Operations & Platform Management API Router
-======================================================================
-Provides dynamic endpoints for platform-wide executive KPIs across FMGE AI, Aura Routes, and NursePass,
-AI model configuration & token cost tracking, prompt versioning studio, user directory management,
-immutable audit logs, feature flags toggle registry, and security center alerts.
-"""
-from fastapi import APIRouter, HTTPException, Depends, status
+import uuid
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import List, Optional, Dict, Any
-import time
+from sqlalchemy.orm import Session
 
-fmge_admin_router = APIRouter(prefix="/admin/fmge", tags=["FMGE AI Super Admin Platform"])
+from ...database import get_db
+from ...models import Payment as AuraPayment, Profile as AuraProfile
+from ...models_fmge import (
+    FMGEAdminAIConfig,
+    FMGEAdminFeatureFlag,
+    FMGEAuditLog,
+    FMGEDeviceSession,
+    FMGEMockSession,
+    FMGEQuestionAttempt,
+    FMGETransaction,
+    FMGEUserProfile,
+)
+from ...models_nursepass import NursePassTransaction, NursePassUserProfile
+from .fmge_auth import require_fmge_role
 
-# ── Schemas ─────────────────────────────────────────────────────────
+fmge_admin_router = APIRouter(prefix="/admin", tags=["FMGE AI Super Admin Platform"])
 
-class AIModelConfigRequest(BaseModel):
-    provider: str = "Google DeepMind"
-    primary_model: str = "gemini-1.5-pro"
-    fallback_model: str = "gemini-1.5-flash"
+
+class AIConfigUpdatePayload(BaseModel):
+    provider: Optional[str] = None
+    primary_model: str
+    fallback_model: Optional[str] = None
     temperature: float = 0.2
     max_output_tokens: int = 4096
 
-class FeatureFlagToggleRequest(BaseModel):
-    flag_key: str
+
+class FeatureFlagTogglePayload(BaseModel):
+    key: str
+    name: Optional[str] = None
     enabled: bool
 
 
-# ── Super Admin Overview KPI Endpoint ──────────────────────────────
+def _log_admin_action(db: Session, admin: FMGEUserProfile, action: str, target: Optional[str] = None):
+    db.add(
+        FMGEAuditLog(
+            id=f"log-{uuid.uuid4().hex[:10]}",
+            admin_user_id=admin.id,
+            action=action,
+            target_entity=target,
+            ip_address="verified-admin-session",
+        )
+    )
+
 
 @fmge_admin_router.get("/overview")
-async def get_admin_overview():
-    """Returns platform executive KPIs across products."""
+def get_super_admin_overview(
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    fmge_users = db.query(FMGEUserProfile).count()
+    nursepass_users = db.query(NursePassUserProfile).count()
+    aura_users = db.query(AuraProfile).count()
+
+    fmge_paid = (
+        db.query(FMGETransaction).filter(FMGETransaction.status == "PAID").all()
+    )
+    np_paid = (
+        db.query(NursePassTransaction).filter(NursePassTransaction.status == "paid").all()
+    )
+    aura_paid = (
+        db.query(AuraPayment).filter(AuraPayment.status == "captured").all()
+    )
+
+    fmge_revenue = sum(t.total_amount or 0.0 for t in fmge_paid)
+    np_revenue = sum(t.amount or 0.0 for t in np_paid)
+    aura_revenue = sum(t.amount or 0.0 for t in aura_paid)
+    total_revenue = round(fmge_revenue + np_revenue + aura_revenue, 2)
+
     return {
         "success": True,
-        "platform_kpis": {
-            "total_suite_users": 48250,
-            "active_fmge_students": 14200,
-            "active_institutions": 34,
-            "faculty_count": 128,
-            "mrr_inr": "1.42 Cr",
-            "arr_inr": "17.04 Cr",
-            "daily_questions_solved": 148500,
-            "daily_ai_tutor_queries": 12400,
-            "daily_clinical_cases_solved": 1850,
-            "platform_health_status": "OPERATIONAL (99.98% Uptime)",
-            "api_avg_latency_ms": 145,
-            "ai_cost_per_student_inr": 12.4
+        "suite_metrics": {
+            "total_suite_users": fmge_users + nursepass_users + aura_users,
+            "total_suite_revenue_inr": total_revenue,
+            "products": {
+                "fmge": {"users": fmge_users, "revenue_inr": round(fmge_revenue, 2)},
+                "nursepass": {"users": nursepass_users, "revenue_inr": round(np_revenue, 2)},
+                "aura": {"users": aura_users, "revenue_inr": round(aura_revenue, 2)},
+            },
         },
-        "multi_tenant_products": [
-            {"product_id": "fmge", "name": "FMGE AI", "active_users": 14200, "status": "Active"},
-            {"product_id": "aura", "name": "Aura Routes", "active_users": 21400, "status": "Active"},
-            {"product_id": "nursepass", "name": "NursePass", "active_users": 12650, "status": "Active"}
-        ]
+        "fmge_operations": {
+            "active_students": fmge_users,
+            "questions_attempted": db.query(FMGEQuestionAttempt).count(),
+            "mocks_completed": db.query(FMGEMockSession).filter(FMGEMockSession.status == "completed").count(),
+            "paid_transactions": len(fmge_paid),
+        },
     }
 
 
-# ── AI Models & Token Cost Endpoint ─────────────────────────────────
-
 @fmge_admin_router.get("/ai-models")
-async def get_ai_models_config():
-    """Returns AI model settings, token cost tracker, and prompt templates."""
+def get_ai_model_configs(
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    configs = db.query(FMGEAdminAIConfig).all()
     return {
         "success": True,
-        "ai_config": {
-            "provider": "Google DeepMind Gemini API",
-            "primary_model": "gemini-1.5-pro",
-            "fallback_model": "gemini-1.5-flash",
-            "temperature": 0.2,
-            "max_output_tokens": 4096,
-            "token_cost_today_usd": 142.80,
-            "token_cost_month_usd": 3840.00,
-            "active_prompts_count": 24
-        }
+        "configs": [
+            {
+                "id": c.id,
+                "provider": c.provider,
+                "primary_model": c.primary_model,
+                "fallback_model": c.fallback_model,
+                "temperature": c.temperature,
+                "max_output_tokens": c.max_output_tokens,
+                "is_active": bool(c.is_active),
+            }
+            for c in configs
+        ],
     }
 
 
 @fmge_admin_router.post("/ai-models")
-async def update_ai_model_config(request: AIModelConfigRequest):
-    """Updates AI model provider & temperature configuration."""
+def update_ai_model_config(
+    payload: AIConfigUpdatePayload,
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    cfg = db.query(FMGEAdminAIConfig).filter(FMGEAdminAIConfig.is_active == True).first()
+    if not cfg:
+        cfg = FMGEAdminAIConfig(
+            provider=payload.provider or "Shared Multi-Provider AI Router",
+            primary_model=payload.primary_model,
+            fallback_model=payload.fallback_model,
+            temperature=payload.temperature,
+            max_output_tokens=payload.max_output_tokens,
+            is_active=True,
+        )
+        db.add(cfg)
+    else:
+        if payload.provider:
+            cfg.provider = payload.provider
+        cfg.primary_model = payload.primary_model
+        cfg.fallback_model = payload.fallback_model
+        cfg.temperature = payload.temperature
+        cfg.max_output_tokens = payload.max_output_tokens
+
+    _log_admin_action(db, current_user, f"Updated AI routing primary model to {payload.primary_model}", "FMGEAdminAIConfig")
+    db.commit()
+    return {"success": True, "message": "AI model configuration saved to database."}
+
+
+@fmge_admin_router.get("/users")
+def list_fmge_users(
+    search: Optional[str] = None,
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    query = db.query(FMGEUserProfile)
+    if search and search.strip():
+        s = f"%{search.strip()}%"
+        query = query.filter(
+            (FMGEUserProfile.email.ilike(s)) | (FMGEUserProfile.full_name.ilike(s))
+        )
+    users = query.order_by(FMGEUserProfile.created_at.desc()).limit(100).all()
     return {
         "success": True,
-        "message": f"AI Model Configuration updated to {request.primary_model} (Fallback: {request.fallback_model})"
+        "users": [
+            {
+                "id": u.id,
+                "email": u.email,
+                "full_name": u.full_name,
+                "role": u.role,
+                "medical_college": u.medical_college,
+                "country_of_study": u.country_of_study,
+                "is_suspended": bool(u.is_suspended),
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in users
+        ],
     }
 
 
-# ── User Directory Management Endpoint ──────────────────────────────
+@fmge_admin_router.post("/users/{user_id}/suspend")
+def toggle_user_suspension(
+    user_id: str,
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    target = db.query(FMGEUserProfile).filter(FMGEUserProfile.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="Target user not found.")
+    target.is_suspended = not bool(target.is_suspended)
+    _log_admin_action(
+        db,
+        current_user,
+        f"{'Suspended' if target.is_suspended else 'Reinstated'} FMGE user {target.email}",
+        target.id,
+    )
+    db.commit()
+    return {"success": True, "user_id": target.id, "is_suspended": bool(target.is_suspended)}
 
-@fmge_admin_router.get("/users")
-async def get_admin_users_list(search: Optional[str] = None):
-    """Returns platform user directory."""
-    users = [
-        {"id": "u-101", "name": "Dr. Rahul Sharma", "email": "rahul.sharma@example.com", "role": "Student", "plan": "Premium Pro", "status": "ACTIVE", "joined": "2026-06-01"},
-        {"id": "u-102", "name": "Dr. V. K. Ivanov", "email": "ivanov@kurskmed.ru", "role": "Faculty", "institution": "Kursk State Med Univ", "status": "ACTIVE", "joined": "2026-05-15"},
-        {"id": "u-103", "name": "Prof. Elena Petrov", "email": "elena.p@kurskmed.ru", "role": "Department Admin", "institution": "Kursk State Med Univ", "status": "ACTIVE", "joined": "2026-04-10"}
-    ]
-    return {"success": True, "total": len(users), "users": users}
-
-
-# ── Audit Logs Endpoint ─────────────────────────────────────────────
 
 @fmge_admin_router.get("/audit-logs")
-async def get_audit_logs():
-    """Returns immutable audit log feed of administrative actions."""
-    logs = [
-        {"id": "log-1", "admin": "SuperAdmin (Sunil)", "action": "Updated AI Model to Gemini 1.5 Pro", "timestamp": "2026-07-31T16:30:00Z", "ip": "103.22.44.12"},
-        {"id": "log-2", "admin": "SuperAdmin (Sunil)", "action": "Enabled Feature Flag: clinical_simulator_v2", "timestamp": "2026-07-31T15:10:00Z", "ip": "103.22.44.12"},
-        {"id": "log-3", "admin": "SuperAdmin (Sunil)", "action": "Issued Institution License to Kursk State Med Univ (1,500 Seats)", "timestamp": "2026-07-30T11:00:00Z", "ip": "103.22.44.12"}
-    ]
-    return {"success": True, "audit_logs": logs}
+def get_audit_logs(
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    logs = db.query(FMGEAuditLog).order_by(FMGEAuditLog.created_at.desc()).limit(100).all()
+    return {
+        "success": True,
+        "logs": [
+            {
+                "id": l.id,
+                "admin_user_id": l.admin_user_id,
+                "action": l.action,
+                "target_entity": l.target_entity,
+                "ip_address": l.ip_address,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+            }
+            for l in logs
+        ],
+    }
 
-
-# ── Feature Flags Registry Endpoint ─────────────────────────────────
 
 @fmge_admin_router.get("/feature-flags")
-async def get_feature_flags():
-    """Returns feature flags toggle registry."""
-    flags = [
-        {"key": "clinical_simulator_v2", "name": "AI Clinical Case Simulator V2", "enabled": True, "environment": "Production"},
-        {"key": "voice_tutor_stt", "name": "Speech-to-Text Voice Tutor", "enabled": True, "environment": "Production"},
-        {"key": "pacs_viewer_3d", "name": "3D PACS Medical Image Viewer", "enabled": False, "environment": "Beta Testing"},
-        {"key": "next_exam_prep_mode", "name": "NExT & NEET PG Expansion Mode", "enabled": True, "environment": "Production"}
-    ]
-    return {"success": True, "feature_flags": flags}
+def list_feature_flags(
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    flags = db.query(FMGEAdminFeatureFlag).all()
+    return {
+        "success": True,
+        "flags": [
+            {
+                "key": f.key,
+                "name": f.name,
+                "enabled": bool(f.enabled),
+                "environment": f.environment,
+                "updated_at": f.updated_at.isoformat() if f.updated_at else None,
+            }
+            for f in flags
+        ],
+    }
 
 
 @fmge_admin_router.post("/feature-flags")
-async def toggle_feature_flag(request: FeatureFlagToggleRequest):
-    """Toggles a feature flag on or off."""
-    return {
-        "success": True,
-        "flag_key": request.flag_key,
-        "enabled": request.enabled,
-        "message": f"Feature flag '{request.flag_key}' set to {request.enabled}"
-    }
+def toggle_feature_flag(
+    payload: FeatureFlagTogglePayload,
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    flag = db.query(FMGEAdminFeatureFlag).filter(FMGEAdminFeatureFlag.key == payload.key).first()
+    if not flag:
+        flag = FMGEAdminFeatureFlag(
+            key=payload.key,
+            name=payload.name or payload.key,
+            enabled=payload.enabled,
+            environment="Production",
+        )
+        db.add(flag)
+    else:
+        flag.enabled = payload.enabled
+    _log_admin_action(db, current_user, f"Set feature flag '{payload.key}' to {payload.enabled}", payload.key)
+    db.commit()
+    return {"success": True, "key": flag.key, "enabled": bool(flag.enabled)}
 
-
-# ── Security Events Endpoint ────────────────────────────────────────
 
 @fmge_admin_router.get("/security-events")
-async def get_security_events():
-    """Returns Security Center monitoring events and rate limit alerts."""
-    events = [
-        {"id": "sec-1", "event": "Brute Force Login Blocked", "ip": "185.220.101.4", "target": "auth_endpoint", "timestamp": "2026-07-31T14:20:00Z", "severity": "MEDIUM"},
-        {"id": "sec-2", "event": "API Rate Limit Exceeded", "ip": "194.26.29.112", "target": "/api/fmge/ai-tutor/chat", "timestamp": "2026-07-31T12:05:00Z", "severity": "LOW"}
-    ]
-    return {"success": True, "security_events": events}
+def get_security_events(
+    current_user: FMGEUserProfile = Depends(require_fmge_role(["platform_admin"])),
+    db: Session = Depends(get_db),
+):
+    active_sessions = (
+        db.query(FMGEDeviceSession)
+        .filter(FMGEDeviceSession.is_active == True)
+        .order_by(FMGEDeviceSession.last_active.desc())
+        .limit(50)
+        .all()
+    )
+    suspended_users = db.query(FMGEUserProfile).filter(FMGEUserProfile.is_suspended == True).count()
+    return {
+        "success": True,
+        "active_sessions_count": len(active_sessions),
+        "suspended_users_count": suspended_users,
+        "sessions": [
+            {
+                "id": s.id,
+                "user_id": s.user_id,
+                "device": s.device,
+                "ip_address": s.ip_address,
+                "last_active": s.last_active.isoformat() if s.last_active else None,
+            }
+            for s in active_sessions
+        ],
+    }

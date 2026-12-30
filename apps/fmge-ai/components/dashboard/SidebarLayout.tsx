@@ -19,9 +19,9 @@ export function SidebarLayout({ children }: { children: React.ReactNode }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [darkMode, setDarkMode] = useState(false);
 
-  const displayName = profile?.full_name || user?.user_metadata?.full_name || (user?.email ? user.email.split("@")[0] : "Dr. Rahul Sharma");
-  const initials = displayName.split(" ").map((n: string) => n[0]).slice(0, 2).join("").toUpperCase() || "RS";
-  const userPlan = profile?.subscription_plan || "Pro Clinical Pass";
+  const displayName = profile?.full_name || user?.user_metadata?.full_name || user?.email || "Account";
+  const initials = displayName.split(/[\s@]+/).filter(Boolean).map((n: string) => n[0]).slice(0, 2).join("").toUpperCase() || "FM";
+  const userPlan = profile?.subscription_plan || "Free Tier";
 
   const toggleDarkMode = () => {
     if (darkMode) {

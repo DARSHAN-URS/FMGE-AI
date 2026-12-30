@@ -18,9 +18,9 @@ export function MockPreview() {
               {/* Header */}
               <div className="flex items-center justify-between pb-4 border-b border-slate-800">
                 <div className="flex items-center gap-2">
-                  <div className="w-3 h-3 rounded-full bg-emerald-400 animate-ping" />
+                  <div className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
                   <span className="font-extrabold text-sm text-slate-100 tracking-wide uppercase">
-                    NBE Official CBT Exam Interface
+                    NBE CBT Exam Interface Layout
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 text-xs text-amber-400 font-mono font-bold bg-amber-950/60 px-3 py-1 rounded border border-amber-800">

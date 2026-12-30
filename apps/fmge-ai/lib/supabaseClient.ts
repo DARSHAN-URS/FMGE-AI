@@ -18,7 +18,7 @@ const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "placeholde
 
 export const supabase: SupabaseClient = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
-    persistSession: true,
+    persistSession: isSupabaseConfigured(),
     autoRefreshToken: isSupabaseConfigured(),
     detectSessionInUrl: isSupabaseConfigured(),
   },

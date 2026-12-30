@@ -5,6 +5,7 @@ from sqlalchemy import or_, and_, desc
 from datetime import datetime
 from typing import Optional, List
 
+from ..auth import get_current_user, get_optional_user, require_user_id
 from ..database import get_db
 from ..models import EligibilityRequest, EligibilityResult
 from ..schemas import (
@@ -29,6 +30,7 @@ async def check_eligibility(
     payload: EligibilityRequestCreate,
     request: Request,
     db: Session = Depends(get_db),
+    current_user: Optional[dict] = Depends(get_optional_user),
     _rl: None = Depends(rate_limit(limit=10, window_seconds=60))
 ):
     """
@@ -150,15 +152,17 @@ async def check_eligibility(
         db.refresh(db_result)
         db.refresh(db_request)
         
-        # Dispatch WhatsApp Notification
+        # Dispatch WhatsApp Notification only for authenticated users with phone
         try:
-            dispatch_whatsapp_event(
-                db=db,
-                user_id="guest_user",
-                event_type="ELIGIBILITY_COMPLETED",
-                payload={"student_name": db_request.full_name},
-                phone_number=db_request.phone
-            )
+            uid = current_user.get("sub") if current_user else (db_profile.user_id if db_profile else None)
+            if uid and db_request.phone:
+                dispatch_whatsapp_event(
+                    db=db,
+                    user_id=uid,
+                    event_type="ELIGIBILITY_COMPLETED",
+                    payload={"student_name": db_request.full_name},
+                    phone_number=db_request.phone
+                )
         except Exception as dispatch_err:
             logger.error(f"Failed to auto-dispatch WhatsApp notification: {str(dispatch_err)}")
             
@@ -187,12 +191,20 @@ def get_eligibility_history(
     end_date: Optional[datetime] = Query(None, description="Filter to submission date"),
     page: int = Query(1, ge=1, description="Page number"),
     limit: int = Query(10, ge=1, le=100, description="Records limit per page"),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     """
-    Get paginated logs of submissions with filters (Admin ready).
+    Get paginated eligibility logs scoped to the authenticated user (or all for admins).
     """
+    require_user_id(current_user)
     query = db.query(EligibilityRequest)
+    role = str(current_user.get("app_metadata", {}).get("role") or current_user.get("role") or "").lower()
+    if role not in ("admin", "superadmin"):
+        user_email = current_user.get("email")
+        if not user_email:
+            return PaginatedHistoryResponse(total=0, page=page, limit=limit, pages=0, requests=[])
+        query = query.filter(EligibilityRequest.email == user_email)
 
     # 1. Join with Results if filtering by score
     if min_score is not None or max_score is not None:
@@ -243,14 +255,25 @@ def get_eligibility_analytics(db: Session = Depends(get_db)):
     return get_eligibility_analytics_report(db)
 
 @router.get("/{request_id}", response_model=EligibilityCheckResponse)
-def get_eligibility_by_id(request_id: str, db: Session = Depends(get_db)):
+def get_eligibility_by_id(
+    request_id: str,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
     """
-    Fetches the eligibility request details and AI result evaluation by request ID.
+    Fetches the eligibility request details and AI result evaluation by request ID for its owner.
     """
+    require_user_id(current_user)
     db_request = db.query(EligibilityRequest).filter(EligibilityRequest.id == request_id).first()
     if not db_request:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Assessment request ID not found."
+        )
+    role = str(current_user.get("app_metadata", {}).get("role") or current_user.get("role") or "").lower()
+    if role not in ("admin", "superadmin") and current_user.get("email") and db_request.email != current_user.get("email"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied for this eligibility assessment."
         )
     return EligibilityCheckResponse(request=db_request, result=db_request.result)

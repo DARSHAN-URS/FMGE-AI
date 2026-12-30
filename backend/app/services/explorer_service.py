@@ -1471,43 +1471,44 @@ def seed_explorer_data(db: Session):
 
 def get_ai_university_summary(university_name: str, country: str, course: str, student_profile: dict) -> str:
     """
-    Generates an AI-powered university summary for a specific student profile using OpenAI.
+    Generates an AI-powered university summary for a specific student profile.
+    Fails explicitly with HTTP 503/502 when AI provider is unconfigured or errors.
     """
-    try:
-        from ..config import settings
-        from .openai_service import ReplicateOpenAIMock
-        import openai
+    from fastapi import HTTPException, status
+    from .openai_service import require_ai_client
 
-        if not settings.openai_api_key:
-            return f"{university_name} is a world-class institution in {country} offering excellent opportunities for {course} students."
+    client = require_ai_client("Aura AI University Advisor")
 
-        if settings.openai_api_key.startswith("sk-"):
-            client = openai.OpenAI(api_key=settings.openai_api_key)
-        else:
-            client = ReplicateOpenAIMock(api_key=settings.openai_api_key)
+    gpa = student_profile.get("gpa", "N/A")
+    ielts = student_profile.get("ielts", "N/A")
+    budget = student_profile.get("budget", "N/A")
+    target_degree = student_profile.get("degree", "Master's")
 
-        gpa = student_profile.get("gpa", "N/A")
-        ielts = student_profile.get("ielts", "N/A")
-        budget = student_profile.get("budget", "N/A")
-        target_degree = student_profile.get("degree", "Master's")
-
-        prompt = f"""You are Aura AI, a study abroad expert. Provide a 3-sentence personalized analysis for this student considering {university_name} in {country} for {course} ({target_degree}).
+    prompt = f"""You are Aura AI, a study abroad expert. Provide a 3-sentence personalized analysis for this student considering {university_name} in {country} for {course} ({target_degree}).
 
 Student Profile:
 - GPA: {gpa}
-- IELTS: {ielts}  
+- IELTS: {ielts}
 - Budget: {budget}
 
 Cover: admission chances, scholarship potential, and career outcomes. Be specific and encouraging but realistic. Keep it under 120 words."""
 
+    try:
         response = client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[{"role": "user", "content": prompt}],
             max_tokens=200,
             temperature=0.7
         )
-        return response.choices[0].message.content.strip()
-
+        content = response.choices[0].message.content
+        if not content:
+            raise ValueError("Empty response received from AI.")
+        return content.strip()
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"AI summary generation failed: {str(e)}")
-        return f"{university_name} offers excellent {course} programs in {country}. Contact Aura AI for a personalized admission analysis."
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI summary generation failed: {str(e)}"
+        )
