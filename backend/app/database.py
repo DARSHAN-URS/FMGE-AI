@@ -1,11 +1,21 @@
+import importlib.util
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 from .config import settings
 
-# If DATABASE_URL starts with "postgres://", replace with "postgresql://" for SQLAlchemy compatibility
-db_url = settings.database_url
+# Normalize Postgres scheme and align driver prefix with whichever psycopg package is installed
+db_url = settings.database_url.strip()
 if db_url.startswith("postgres://"):
     db_url = db_url.replace("postgres://", "postgresql://", 1)
+elif db_url.startswith("postgres+"):
+    db_url = db_url.replace("postgres+", "postgresql+", 1)
+
+_has_psycopg3 = importlib.util.find_spec("psycopg") is not None
+_has_psycopg2 = importlib.util.find_spec("psycopg2") is not None
+if db_url.startswith("postgresql+psycopg://") and not _has_psycopg3 and _has_psycopg2:
+    db_url = db_url.replace("postgresql+psycopg://", "postgresql+psycopg2://", 1)
+elif db_url.startswith("postgresql://") and not _has_psycopg2 and _has_psycopg3:
+    db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
 # SQLite config override to support thread checking if using local fallback database
 connect_args = {}

@@ -3,7 +3,7 @@ from datetime import datetime
 from .database import Base
 
 class NursePassExam(Base):
-    __tablename__ = "nursepass_exams"
+    __tablename__ = "nursepass_exam_catalog"
 
     id = Column(Integer, primary_key=True, index=True)
     slug = Column(String(100), unique=True, index=True, nullable=False)
@@ -228,7 +228,7 @@ class NursePassStudySession(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 class NursePassQuestionAttempt(Base):
-    __tablename__ = "nursepass_question_attempts"
+    __tablename__ = "nursepass_qbank_attempts"
     __table_args__ = {'extend_existing': True}
 
     id = Column(Integer, primary_key=True, index=True)

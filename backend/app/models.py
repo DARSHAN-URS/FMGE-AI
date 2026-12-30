@@ -92,7 +92,7 @@ class Service(Base):
 
 
 class Order(Base):
-    __tablename__ = "orders"
+    __tablename__ = "aura_orders"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
     user_id = Column(String(100), nullable=True)  # Nullable for guest checkout
@@ -109,10 +109,10 @@ class Order(Base):
 
 
 class Payment(Base):
-    __tablename__ = "payments"
+    __tablename__ = "aura_payments"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    order_id = Column(String(36), ForeignKey("orders.id"), nullable=False, unique=True)
+    order_id = Column(String(36), ForeignKey("aura_orders.id"), nullable=False, unique=True)
     razorpay_payment_id = Column(String(100), unique=True, index=True, nullable=False)
     razorpay_signature = Column(String(250), nullable=False)
     amount = Column(Float, nullable=False)
@@ -213,7 +213,7 @@ class DocumentAnalysis(Base):
 
 
 class Notification(Base):
-    __tablename__ = "notifications"
+    __tablename__ = "aura_notifications"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
     user_id = Column(String(100), default="guest_user")
@@ -1314,7 +1314,7 @@ class CommunicationActivity(Base):
 # ============================================================
 
 class Profile(Base):
-    __tablename__ = "profiles"
+    __tablename__ = "aura_profiles"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
     user_id = Column(String(100), unique=True, index=True, nullable=False)
@@ -1349,7 +1349,7 @@ class AcademicProfile(Base):
     __tablename__ = "academic_profiles"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    profile_id = Column(String(36), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
+    profile_id = Column(String(36), ForeignKey("aura_profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
     highest_qualification = Column(String(100), nullable=True)
     gpa_10th = Column(Float, nullable=True)
     gpa_12th = Column(Float, nullable=True)
@@ -1393,7 +1393,7 @@ class StudyPreference(Base):
     __tablename__ = "study_preferences"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    profile_id = Column(String(36), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
+    profile_id = Column(String(36), ForeignKey("aura_profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
     preferred_countries = Column(JSON, default=list)
     preferred_universities = Column(JSON, default=list)
     preferred_courses = Column(JSON, default=list)
@@ -1414,7 +1414,7 @@ class FinancialProfile(Base):
     __tablename__ = "financial_profiles"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    profile_id = Column(String(36), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
+    profile_id = Column(String(36), ForeignKey("aura_profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
     annual_family_income = Column(String(100), nullable=True)
     savings = Column(Float, default=0.0)
     education_loan = Column(Float, default=0.0)
@@ -1431,7 +1431,7 @@ class LanguagePreference(Base):
     __tablename__ = "language_preferences"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    profile_id = Column(String(36), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
+    profile_id = Column(String(36), ForeignKey("aura_profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
     preferred_language = Column(String(50), default="English")
     supported_languages = Column(JSON, default=list)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -1444,7 +1444,7 @@ class NotificationPreference(Base):
     __tablename__ = "notification_preferences"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    profile_id = Column(String(36), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
+    profile_id = Column(String(36), ForeignKey("aura_profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
     email = Column(Boolean, default=True)
     whatsapp = Column(Boolean, default=True)
     sms = Column(Boolean, default=False)
@@ -1465,7 +1465,7 @@ class SecuritySetting(Base):
     __tablename__ = "security_settings"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    profile_id = Column(String(36), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
+    profile_id = Column(String(36), ForeignKey("aura_profiles.id", ondelete="CASCADE"), nullable=False, unique=True)
     two_factor_enabled = Column(Boolean, default=False)
     two_factor_method = Column(String(50), default="email")
     two_factor_secret = Column(String(100), nullable=True)
@@ -1481,7 +1481,7 @@ class ConnectedAccount(Base):
     __tablename__ = "connected_accounts"
 
     id = Column(String(36), primary_key=True, default=generate_uuid)
-    profile_id = Column(String(36), ForeignKey("profiles.id", ondelete="CASCADE"), nullable=False)
+    profile_id = Column(String(36), ForeignKey("aura_profiles.id", ondelete="CASCADE"), nullable=False)
     provider = Column(String(50), nullable=False)  # google, linkedin, github
     provider_user_id = Column(String(100), nullable=False)
     email = Column(String(100), nullable=True)
