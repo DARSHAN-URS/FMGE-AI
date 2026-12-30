@@ -121,7 +121,7 @@ class FMGEUserProfile(Base):
 
 
 class FMGEQuestion(Base):
-    __tablename__ = "fmge_questions"
+    __tablename__ = "fmge_qbank_questions"
     __table_args__ = {"extend_existing": True}
 
     id = Column(Integer, primary_key=True, index=True)
@@ -140,7 +140,7 @@ class FMGEQuestion(Base):
 
 
 class FMGEQuestionAttempt(Base):
-    __tablename__ = "fmge_question_attempts"
+    __tablename__ = "fmge_qbank_attempts"
     __table_args__ = {"extend_existing": True}
 
     id = Column(Integer, primary_key=True, index=True)
@@ -183,7 +183,7 @@ class FMGEMockTemplate(Base):
 
 
 class FMGEMockSession(Base):
-    __tablename__ = "fmge_mock_sessions"
+    __tablename__ = "fmge_cbt_sessions"
     __table_args__ = {"extend_existing": True}
 
     id = Column(String(100), primary_key=True, index=True)
@@ -257,7 +257,7 @@ class FMGEPlannerGoal(Base):
 
 
 class FMGEClinicalCase(Base):
-    __tablename__ = "fmge_clinical_cases"
+    __tablename__ = "fmge_clinical_case_catalog"
     __table_args__ = {"extend_existing": True}
 
     id = Column(String(80), primary_key=True, index=True)
@@ -355,7 +355,7 @@ class FMGENote(Base):
 
 
 class FMGEBookmark(Base):
-    __tablename__ = "fmge_bookmarks"
+    __tablename__ = "fmge_user_bookmarks"
     __table_args__ = {"extend_existing": True}
 
     id = Column(String(100), primary_key=True, index=True)
